@@ -54,7 +54,8 @@ dependencies = [
     "matplotlib>=3.5.0",
     "transformers>=4.15.0,<=4.42.0",
     "guildai",
-    "Pillow>=9.0"
+    "Pillow>=9.0",
+    "reportlab"
 ]
 
 [project.optional-dependencies]
