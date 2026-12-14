@@ -9,7 +9,7 @@ Two front-ends over one shared module, `inference_api.py`.
 
 Input is auto-detected: one or more NIfTI files (each file is one case), or a DICOM series (files, folder or `.zip`).
 DICOM is always converted + normalised. For NIfTI the **normalisation checkbox** decides (unticked = the file is
-treated as already normalised; ticked by default in both apps).
+assumed already normalised). The shared inference logic is in `inference_api.py` at the repository root.
 
 ## Input sources
 

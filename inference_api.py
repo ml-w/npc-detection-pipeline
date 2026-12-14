@@ -40,15 +40,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
-import torch
-import torch.nn as nn
-
 if TYPE_CHECKING:
     import SimpleITK as sitk
+    import torch
+    import torch.nn as nn
+
+from attention_render import axial_view, reduce_attention  # noqa: F401
 
 logger = logging.getLogger("npc_ui")
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parent
 DEFAULT_MODELS_DIR = REPO_ROOT / "models_weights"
 DEFAULT_CHECKPOINT = DEFAULT_MODELS_DIR / "rAIdiologist_B01.pt"
 
@@ -124,6 +124,7 @@ class CaseOutcome:
 
 def pick_device(preferred: str = "auto") -> torch.device:
     """CUDA > MPS > CPU unless ``preferred`` names one explicitly."""
+    import torch
     preferred = (preferred or "auto").lower()
     if preferred != "auto":
         if preferred == "cuda" and not torch.cuda.is_available():
@@ -487,6 +488,7 @@ def load_model(device: torch.device, checkpoint: Optional[Union[str, Path]] = No
 
 
 def _load_real_model(checkpoint: Path, rai_dual_crop_inference: bool = False) -> nn.Module:
+    import torch
     try:
         _ensure_repo_paths()
         from rAIdiologist.config.network.rAIdiologist import create_rAIdiologist_v5_1
@@ -594,6 +596,7 @@ def _prepare_tensor(nii_path: Path, seg_path: Optional[Path]):
 
 
 def _forward(net: nn.Module, tensor: torch.Tensor, with_attention: bool):
+    import torch
     net.RECORD_ON = with_attention
     net.clean_playback()
     with torch.no_grad():
@@ -611,6 +614,7 @@ def _forward(net: nn.Module, tensor: torch.Tensor, with_attention: bool):
 
 
 def _parse_scores(out: torch.Tensor) -> Tuple[float, List[float]]:
+    import torch
     out = out.detach().float().cpu().reshape(-1)
     if out.numel() < 1:
         raise RuntimeError("Empty network output.")
@@ -684,15 +688,24 @@ def _dir_weights_hash(path: Path) -> str:
 
 def _real_preprocess(kind: str, files: List[Path], normalize: bool, work: Path, models_dir: Path,
                      warnings: List[str], progress: ProgressFn, *,
-                     localize: bool = True) -> Tuple[Path, Optional[Path], bool]:
+                     localize: bool = True, use_cache: bool = True,
+                     precomputed_seg: Optional[Path] = None) -> Tuple[Path, Optional[Path], bool]:
     """Returns ``(normalised_nifti, segmentation_or_None, normalisation_ran)``.  Unverified without weights."""
     input_hash = get_series_hash(files) if kind == "dicom" else get_file_hash(files[0])
     seg_ckpt_key = models_dir / "checkpoints" / "NPC_segment_T2WFS_v1.0.pt"
+    precomputed_hash = (
+        get_file_hash(Path(precomputed_seg))
+        if precomputed_seg is not None and Path(precomputed_seg).is_file()
+        else str(precomputed_seg or "")
+    )
     cache_key = hashlib.sha256("|".join([
         PREPROCESS_CACHE_VERSION, kind, input_hash, f"norm={int(bool(normalize))}", f"loc={int(bool(localize))}",
         _dir_weights_hash(models_dir / "Normalization-T2w-fs"), _dir_weights_hash(seg_ckpt_key),
+        f"precomputed={precomputed_hash}"
     ]).encode("utf-8")).hexdigest()
-    hit = _get_preprocess_cache(cache_key)
+    hit = None
+    if use_cache:
+        hit = _get_preprocess_cache(cache_key)
     if hit is not None:
         c_nii, c_seg, c_ran, c_warn = hit
         out = work / "cached_preprocess"
@@ -711,12 +724,11 @@ def _real_preprocess(kind: str, files: List[Path], normalize: bool, work: Path, 
         _ensure_repo_paths()
         import cli_inference as cli                                # heavy imports: mnts, loctexthist, SimpleITK
         from mnts.mnts_logger import MNTSLogger
-        from loctexthist.config.loctexthistCFG import NPCSegmentControllerCFG
     except Exception as exc:
         raise ModelUnavailableError(f"Real mode needs the full pipeline dependencies: {exc}") from exc
 
     in_dir = work / "real_in"
-    in_dir.mkdir()
+    in_dir.mkdir(parents=True, exist_ok=True)
     if kind == "dicom":
         _stage_dicom(files, in_dir / INTERNAL_CASE_ID)
     else:
@@ -733,8 +745,13 @@ def _real_preprocess(kind: str, files: List[Path], normalize: bool, work: Path, 
             ran_norm = True
         seg_ckpt = models_dir / "checkpoints" / "NPC_segment_T2WFS_v1.0.pt"
         seg_path: Optional[Path] = None
-        if localize and seg_ckpt.is_file():
+        if precomputed_seg is not None and localize:
+            progress(0.35, "Using precomputed segmentation")
+            seg_path = work / "precomputed_seg.nii.gz"
+            shutil.copy2(precomputed_seg, seg_path)
+        elif localize and seg_ckpt.is_file():
             progress(0.35, "Localising tumour")
+            from loctexthist.config.loctexthistCFG import NPCSegmentControllerCFG
             cfg = NPCSegmentControllerCFG()
             cfg.run_mode, cfg.models_dir, cfg.sequence = "inference", str(models_dir), "T2WFS"
             # huang_dir may be None when NIfTI normalisation was skipped; run_localize synthesises a fallback mask.
@@ -753,7 +770,8 @@ def _real_preprocess(kind: str, files: List[Path], normalize: bool, work: Path, 
     niis = sorted(Path(nyul_dir).glob("*.nii*"))
     if not niis:
         raise RuntimeError("Normalisation produced no NIfTI output.")
-    _set_preprocess_cache(cache_key, niis[0], seg_path, ran_norm, warnings_new)
+    if use_cache:
+        _set_preprocess_cache(cache_key, niis[0], seg_path, ran_norm, warnings_new)
     return niis[0], seg_path, ran_norm
 
 
@@ -808,7 +826,8 @@ def _set_inference_cache(key: tuple, result: InferenceResult) -> None:
 def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool,
                 with_attention: bool, device: str, checkpoint, models_dir, case_name: Optional[str],
                 series_uid: Optional[str], progress: ProgressFn,
-                rai_dual_crop_inference: bool = False) -> InferenceResult:
+                rai_dual_crop_inference: bool = False, use_cache: bool = True,
+                precomputed_seg: Optional[Path] = None) -> InferenceResult:
     """Score one case. ``files`` is ``[nifti]`` for kind ``"nifti"``, or the input files of one DICOM series for
     kind ``"dicom"``.
 
@@ -824,6 +843,7 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="npc_ui_"))
     work = tmp_dir
+    import torch
     try:
         progress(0.02, "Preparing input")
         name = case_name or (files[0].parent.name if kind == "dicom" else files[0].name.split(".")[0])
@@ -840,20 +860,27 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
             raise ModelUnavailableError(
                 f"rAIdiologist checkpoint not found: {net_check}. Weights are NDA-gated.")
         seg_ckpt_key = models_dir / "checkpoints" / "NPC_segment_T2WFS_v1.0.pt"
+        precomputed_hash = (
+            get_file_hash(Path(precomputed_seg))
+            if precomputed_seg is not None and Path(precomputed_seg).is_file()
+            else str(precomputed_seg or "")
+        )
         cache_key = (
             input_hash, str(dev), get_file_hash(net_check), bool(rai_dual_crop_inference),
             bool(with_attention), bool(normalize), bool(localize),
             _dir_weights_hash(models_dir / "Normalization-T2w-fs"),
-            _dir_weights_hash(seg_ckpt_key)
+            _dir_weights_hash(seg_ckpt_key), f"precomputed={precomputed_hash}"
         )
-        cached = _get_inference_cache(cache_key)             # before preprocessing and before _INFER_LOCK
-        if cached is not None:
-            cached.case_id = name                            # same content may be uploaded under another file name
-            cached.elapsed_s = time.time() - t0              # this call's latency; warnings stay those of the original run
-            progress(1.0, "Using cached result")
-            return cached
+        if use_cache:
+            cached = _get_inference_cache(cache_key)             # before preprocessing and before _INFER_LOCK
+            if cached is not None:
+                cached.case_id = name                            # same content may be uploaded under another file name
+                cached.elapsed_s = time.time() - t0              # this call's latency; warnings stay those of the original run
+                progress(1.0, "Using cached result")
+                return cached
         nii, seg_path, ran_norm = _real_preprocess(
-            kind, files, normalize, work, models_dir, warnings, progress, localize=localize)
+            kind, files, normalize, work, models_dir, warnings, progress,
+            localize=localize, use_cache=use_cache, precomputed_seg=precomputed_seg)
 
         progress(0.5, "Loading model")
         net = load_model(dev, checkpoint, rai_dual_crop_inference)
@@ -894,11 +921,11 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
             dual_crop=bool(getattr(net, '_dual_view_inference_enabled', lambda: False)()),
         )
         # Keyed by the requested device: a result that fell back from MPS to CPU is also served to later MPS requests.
-        _set_inference_cache(cache_key, result)
+        if use_cache:
+            _set_inference_cache(cache_key, result)
         return result
-    except Exception:
+    finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
-        raise
 
 
 def run_inference(
@@ -914,6 +941,8 @@ def run_inference(
     case_name: Optional[str] = None,
     series_uid: Optional[str] = None,
     progress: Optional[ProgressFn] = None,
+    use_cache: bool = True,
+    precomputed_seg: Optional[Path] = None,
 ) -> InferenceResult:
     """Score one case.
 
@@ -940,10 +969,10 @@ def run_inference(
                            rai_dual_crop_inference=rai_dual_crop_inference,
                            with_attention=with_attention, device=device,
                            checkpoint=checkpoint, models_dir=models_dir, case_name=case_name,
-                           series_uid=series_uid, progress=progress or (lambda f, m: None))
-    except Exception:
+                           series_uid=series_uid, progress=progress or (lambda f, m: None),
+                           use_cache=use_cache, precomputed_seg=precomputed_seg)
+    finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
-        raise
 
 
 def run_inference_batch(
@@ -960,6 +989,8 @@ def run_inference_batch(
     all_series: bool = False,
     include_non_t2w_fs: bool = False,
     progress: Optional[ProgressFn] = None,
+    use_cache: bool = True,
+    precomputed_seg: Optional[Path] = None,
 ) -> List[CaseOutcome]:
     """Score every case in ``paths``: one case per NIfTI file, or one DICOM series.
 
@@ -1005,7 +1036,8 @@ def run_inference_batch(
                                   rai_dual_crop_inference=rai_dual_crop_inference,
                                   with_attention=with_attention,
                                   device=device, checkpoint=checkpoint, models_dir=models_dir, case_name=None,
-                                  series_uid=uid, progress=case_progress)
+                                  series_uid=uid, progress=case_progress, use_cache=use_cache,
+                                  precomputed_seg=precomputed_seg)
                 if non_t2w:
                     res = replace(res, warnings=list(res.warnings) + [
                         "This series was not identified as T2w-fs; the model is trained on T2w-fs images, so "
@@ -1035,23 +1067,3 @@ def export_segmentation(res: InferenceResult, path: Union[str, Path]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     sitk.WriteImage(res.segmentation_image, str(path))
     return path
-
-
-# --------------------------------------------------------------------------------------------------
-# Helpers for the Streamlit viewer
-# --------------------------------------------------------------------------------------------------
-def reduce_attention(attention: np.ndarray, mode: str = "mean", head: int = 0) -> np.ndarray:
-    """``(L, H, W, S)`` -> ``(H, W, S)`` float32 by ``mean`` | ``max`` | ``head`` (layer index)."""
-    if mode == "mean":
-        return attention.mean(axis=0, dtype=np.float32)
-    if mode == "max":
-        return attention.max(axis=0).astype(np.float32)
-    if mode == "head":
-        return attention[int(head)].astype(np.float32)
-    raise ValueError(f"Unknown reduce mode: {mode}")
-
-
-def axial_view(vol3d: np.ndarray, k: int) -> np.ndarray:
-    """Axial slice ``k`` of an ``(H, W, S)`` RAS+ array, anterior up and patient-right on the image left
-    (same orientation as the results viewer's LPS arrays)."""
-    return np.ascontiguousarray(vol3d[:, :, k].T[::-1, ::-1])

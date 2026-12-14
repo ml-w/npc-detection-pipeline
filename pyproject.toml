@@ -53,7 +53,8 @@ dependencies = [
     "tqdm>=4.64.0",
     "matplotlib>=3.5.0",
     "transformers>=4.15.0,<=4.42.0",
-    "guildai"
+    "guildai",
+    "Pillow>=9.0"
 ]
 
 [project.optional-dependencies]
@@ -68,22 +69,19 @@ dev = [
 npc-screen = "cli_inference:cli"
 
 [tool.setuptools]
-package-dir = {"" = "."}
+py-modules = ["cli_inference", "inference_api", "attention_render"]
 
 [tool.setuptools.packages.find]
-where = ["."]
-include = [
-    "rAIdiologist*",
-    "loctexthist*",
-]
+where = ["discrimination_module", "localisation_module"]
+include = ["rAIdiologist*", "loctexthist*"]
 exclude = ["tests*", "docs*"]
-
 [tool.setuptools.package-data]
 "rAIdiologist" = ["config/**/*.yaml", "config/**/*.yml"]
 "loctexthist"  = ["cli/assets/*.yaml"]
 
 [tool.pytest.ini_options]
-testpaths = ["discrimination_module/tests"]
+testpaths = ["tests", "discrimination_module/tests"]
+pythonpath = ["."]
 python_files = ["test_*.py", "*_test.py"]
 
 [tool.black]

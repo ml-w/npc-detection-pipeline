@@ -21,6 +21,7 @@ Nasopharyngeal carcinoma (NPC) is endemic in the Southeast Asia, and more than 9
 | **1.&nbsp;Normalize**  | Nyul intensity normalisation + Huang tissue-mask generation (Use brain mask for optimal normalization instead) | `NyulNormalizer/` + `HuangThresholding/` |
 | **2.&nbsp;Localize**   | Coarse → grow → fine NPC tumour segmentation (UNetLocTexHistDeeper)                                            | segmentation `.nii.gz` masks |
 | **3.&nbsp;Discriminate** | rAIdiologist CNN+Transformer scores malignancy; generates self-attention playback maps                         | `results.csv` + `SelfAttention/` |
+| **4.&nbsp;Batch**        | UI-parity batch processing (DICOM/NIfTI/Zip/Folder) + mandatory PNG attention playback export + resumable processing | `results.csv` + `attention_grid.png` |
 
 Each step is independently callable, or you can run the full pipeline in one command.
 
@@ -39,7 +40,7 @@ Each step is independently callable, or you can run the full pipeline in one com
 
 ### Inference
 
-**Full end-to-end pipeline** (DICOM or NIfTI input):
+**Full end-to-end pipeline** (DICOM or NIfTI input; supports `--dual-crop/--no-dual-crop`, default `False`):
 
 ```bash
 python cli_inference.py pipeline /path/to/input /path/to/output \
@@ -64,11 +65,45 @@ python cli_inference.py discriminate \
     /data/segmentation \
     /data/results \
     --checkpoint models_weights/rAIdiologist_B01.pt \
-    --id-list 1000,1001
+    --dual-crop
 ```
+
+**Batch processing (UI parity):**
+
+```bash
+# Process multiple NIfTI files with mandatory PNG attention playback
+npc-screen batch --checkpoint models_weights/rAIdiologist_B01.pt \
+    --models-dir models_weights/ \
+    --skip-normalization *.nii.gz
+
+# Process a folder of DICOM series
+npc-screen batch --checkpoint models_weights/rAIdiologist_B01.pt \
+    --models-dir models_weights/ \
+    /path/to/dicom_folder
+```
+
+**Resume an interrupted run:**
+
+```bash
+npc-screen batch --checkpoint models_weights/rAIdiologist_B01.pt \
+    --models-dir models_weights/ \
+    --resume \
+    /path/to/dicom_folder
+```
+
+The `batch` command supports:
+- Auto-detection of NIfTI, DICOM, folders, and `.zip` archives.
+- Mandatory self-attention playback export as `.png` (montage + individual slices).
+- Tumour segmentation mask export as `.nii.gz` on the original input grid.
+- Formatted summary table on stdout and detailed `results.csv`.
+- `--dual-crop` support (default: False).
+- Multi-series DICOM options (`--all-series`, `--series-uid`).
+- Content-addressable preprocessing cache.
+- `--resume` flag to skip already-completed cases (atomic writes ensure integrity).
 
 **Output layout:**
 
+`pipeline` / `discriminate` output:
 ```
 output/
 ├── segmentation/          # Post-processed NPC tumour masks (.nii.gz)
@@ -78,7 +113,48 @@ output/
 └── pipeline.log
 ```
 
+`batch` command output:
+```
+npc_batch_output/          # Default output for 'batch' command
+├── results.csv            # Summary of all cases
+└── <case_stem>/
+    ├── segmentation.nii.gz   # Original-grid mask
+    ├── attention_grid.png    # Montage of attention slices
+    └── attention/            # Individual slice PNGs
+```
+
 Add `--debug` to any command to process only the first few cases for a quick sanity check.
+
+### `batch` Command Reference
+
+#### Options
+| Option | Description |
+|--------|-------------|
+| `--checkpoint` | **Required.** rAIdiologist `.pt` model weights. |
+| `--models-dir` | Directory with normalisation states and segmentation checkpoint. |
+| `--resume` | Inspect `results.csv` and output folder to skip completed cases. |
+| `--skip-normalization` | Inputs are already Nyul-normalised (NIfTI only). |
+| `--skip-localization` | Skip tumour segmentation; use centre-crop. |
+| `--dual-crop` | Inference-time half-patch dual-view path (default: False). |
+| `--all-series` | Score every T2w-fs series in a DICOM folder. |
+
+#### Exit Codes
+| Code | Meaning |
+|------|---------|
+| 0    | All cases processed successfully (or skipped if intended). |
+| 1    | One or more cases failed (all completed outputs and `results.csv` still written). |
+| 2    | Invalid CLI usage / validation error. |
+| 3    | Fatal error (e.g. missing model weights or dependencies). |
+
+#### `results.csv` Columns
+The 19-column CSV schema includes:
+- `case`, `stem`, `input`: Case identification and source.
+- `status`: `ok`, `failed`, or `skipped`.
+- `score`, `prediction`: Malignancy probability and binary label.
+- `normalized`, `localized`, `dual_crop`: Flags used during processing.
+- `input_hash`, `device`, `elapsed_s`: Traceability and performance.
+- `segmentation_path`, `attention_grid_path`, `attention_slices_dir`: Output locations.
+- `warnings`, `error`: Diagnostics.
 
 #### Reading the self-attention map
 
@@ -208,6 +284,8 @@ Pre-trained weights are **not bundled** in this repository. See [`models_weights
 ```
 npc_detection_pipeline/
 ├── cli_inference.py                          # Main CLI entry point
+├── inference_api.py                          # Core inference logic
+├── attention_render.py                       # PNG playback generation
 ├── pyproject.toml
 ├── models_weights/
 │   ├── checkpoints/NPC_segment_T2WFS_v1.0.pt

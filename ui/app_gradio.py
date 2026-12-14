@@ -7,6 +7,15 @@ import tempfile
 from pathlib import Path
 
 import gradio as gr
+import sys
+
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+
+
 from inference_api import (InputError, ModelUnavailableError, detect_input, list_dicom_series,
                            run_inference_batch)
 

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 """
 NPC screening pipeline CLI.
 
@@ -10,25 +12,25 @@ normalize     Intensity-normalise images → NyulNormalizer/ + HuangThresholding
 localize      Tumour segmentation (coarse → grow → fine → post-process)
 discriminate  rAIdiologist malignancy inference + self-attention playback maps
 pipeline      End-to-end: normalize → localize → discriminate
+batch         Batch processing with UI-parity (DICOM/NIfTI/Zip/Folder)
 
 Each step is also available as a standalone Python function (``run_normalize``,
 ``run_localize``, ``run_discrimination``) that can be composed in custom scripts.
 """
 
 import copy
+import csv
 import os
+import re
 import shutil
 import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Tuple, List, Dict, Any, Optional, Union
 
 import click
-import torch
-from mnts.mnts_logger import MNTSLogger
-from mnts.scripts.dicom2nii import dicom2nii
-
+import numpy as np
 # ---------------------------------------------------------------------------
 # Inject submodule roots so their packages are importable without installation
 # ---------------------------------------------------------------------------
@@ -36,19 +38,78 @@ _ROOT = Path(__file__).parent.resolve()
 sys.path.insert(0, str(_ROOT / 'localisation_module'))
 sys.path.insert(0, str(_ROOT / 'discrimination_module'))
 
-from loctexthist.config.loctexthistCFG import NPCSegmentControllerCFG
-from loctexthist.cli.cli_inference import run_inference, run_inference_pipeline
-from types import SimpleNamespace
-from loctexthist.utils.img_proc import grow_segmentation, seg_post_main
-from loctexthist.utils.preprocess import NPCSegmentPreprocesser
+# ---------------------------------------------------------------------------
+# Lazy import helper for heavy ML dependencies
+# ---------------------------------------------------------------------------
 
-import SimpleITK as sitk
+# Module-level globals for lazy-loaded modules
+torch = None
+MNTSLogger = None
+dicom2nii = None
+NPCSegmentControllerCFG = None
+run_inference = None
+run_inference_pipeline = None
+SimpleNamespace = None
+grow_segmentation = None
+seg_post_main = None
+NPCSegmentPreprocesser = None
+sitk = None
+rAIdiologistSolverCFG = None
+rAIdiologistInferencer = None
+create_rAIdiologist_v5_1 = None
+rAIController = None
+PMITorchioDataLoader = None
+PMITorchioDataLoaderCFG = None
+PMIControllerCFG = None
 
-from rAIdiologist.solvers import rAIdiologistSolverCFG, rAIdiologistInferencer
-from rAIdiologist.config.network.rAIdiologist import create_rAIdiologist_v5_1
-from rAIdiologist.rai_controller import rAIController
-from pytorch_med_imaging.pmi_data_loader import PMITorchioDataLoader, PMITorchioDataLoaderCFG
-from pytorch_med_imaging.controller import PMIControllerCFG
+def _import_pipeline_deps():
+    """Lazy-load heavy dependencies to keep --help fast and avoid torch in light envs."""
+    global torch, MNTSLogger, dicom2nii, NPCSegmentControllerCFG, run_inference
+    global run_inference_pipeline, SimpleNamespace, grow_segmentation, seg_post_main
+    global NPCSegmentPreprocesser, sitk, rAIdiologistSolverCFG, rAIdiologistInferencer
+    global create_rAIdiologist_v5_1, rAIController, PMITorchioDataLoader
+    global PMITorchioDataLoaderCFG, PMIControllerCFG
+
+    if torch is not None:
+        return
+
+    import torch as _torch
+    torch = _torch
+
+    from mnts.mnts_logger import MNTSLogger as _MNTSLogger
+    MNTSLogger = _MNTSLogger
+    from mnts.scripts.dicom2nii import dicom2nii as _dicom2nii
+    dicom2nii = _dicom2nii
+
+    from loctexthist.config.loctexthistCFG import NPCSegmentControllerCFG as _NPCSegmentControllerCFG
+    NPCSegmentControllerCFG = _NPCSegmentControllerCFG
+    from loctexthist.cli.cli_inference import run_inference as _run_inference, run_inference_pipeline as _run_inference_pipeline
+    run_inference = _run_inference
+    run_inference_pipeline = _run_inference_pipeline
+    from types import SimpleNamespace as _SimpleNamespace
+    SimpleNamespace = _SimpleNamespace
+    from loctexthist.utils.img_proc import grow_segmentation as _grow_segmentation, seg_post_main as _seg_post_main
+    grow_segmentation = _grow_segmentation
+    seg_post_main = _seg_post_main
+    from loctexthist.utils.preprocess import NPCSegmentPreprocesser as _NPCSegmentPreprocesser
+    NPCSegmentPreprocesser = _NPCSegmentPreprocesser
+
+    import SimpleITK as _sitk
+    sitk = _sitk
+
+    from rAIdiologist.solvers import rAIdiologistSolverCFG as _rAIdiologistSolverCFG, rAIdiologistInferencer as _rAIdiologistInferencer
+    rAIdiologistSolverCFG = _rAIdiologistSolverCFG
+    rAIdiologistInferencer = _rAIdiologistInferencer
+    from rAIdiologist.config.network.rAIdiologist import create_rAIdiologist_v5_1 as _create_rAIdiologist_v5_1
+    create_rAIdiologist_v5_1 = _create_rAIdiologist_v5_1
+    from rAIdiologist.rai_controller import rAIController as _rAIController
+    rAIController = _rAIController
+    from pytorch_med_imaging.pmi_data_loader import PMITorchioDataLoader as _PMITorchioDataLoader, PMITorchioDataLoaderCFG as _PMITorchioDataLoaderCFG
+    PMITorchioDataLoader = _PMITorchioDataLoader
+    PMITorchioDataLoaderCFG = _PMITorchioDataLoaderCFG
+    from pytorch_med_imaging.controller import PMIControllerCFG as _PMIControllerCFG
+    PMIControllerCFG = _PMIControllerCFG
+
 
 # ---------------------------------------------------------------------------
 # Static asset paths (bundled with the respective packages)
@@ -70,6 +131,7 @@ def _is_dicom_dir(path: Path) -> bool:
 
 def _make_fallback_probmap(nyul_dir: Path, huang_dir: Path, logger: MNTSLogger) -> None:
     """Create binary tissue masks from > 0 thresholding when HuangThresholding is absent."""
+    _import_pipeline_deps()
     logger.warning(
         "HuangThresholding directory not found; generating tissue masks via threshold > 0."
     )
@@ -78,6 +140,7 @@ def _make_fallback_probmap(nyul_dir: Path, huang_dir: Path, logger: MNTSLogger) 
         im = sitk.ReadImage(str(f))
         mask = sitk.Cast(im > 0, sitk.sitkUInt8)
         sitk.WriteImage(mask, str(huang_dir / f.name))
+
 
 
 # ---------------------------------------------------------------------------
@@ -92,13 +155,8 @@ def run_normalize(
     logger: MNTSLogger,
     debug: bool = False,
 ) -> Tuple[Path, Path]:
-    """Intensity-normalise NIfTI images and generate tissue probability maps.
-
-    Handles DICOM → NIfTI conversion automatically.
-    Writes ``output_dir/NyulNormalizer/`` and ``output_dir/HuangThresholding/``.
-
-    Returns (nyul_dir, huang_dir).
-    """
+    """Intensity-normalise NIfTI images and generate tissue probability maps."""
+    _import_pipeline_deps()
     output_dir.mkdir(parents=True, exist_ok=True)
     nii_dir = input_dir
 
@@ -156,6 +214,7 @@ def run_normalize(
     return nyul_dir, huang_dir
 
 
+
 def run_localize(
     input_dir: Path,
     probmap_dir: Optional[Path],
@@ -175,13 +234,8 @@ def run_localize(
     resume: bool = False,
     cleanup_progress: bool = False,
 ) -> Path:
-    """Run NPC tumour localisation (coarse → grow → fine segmentation + post-processing).
-
-    Expects already-normalised images in ``input_dir``.  Pass ``probmap_dir`` for
-    pre-computed tissue masks; a fallback mask is generated when it is *None*.
-
-    Returns ``output_dir``.
-    """
+    """Run NPC tumour localisation (coarse → grow → fine segmentation + post-processing)."""
+    _import_pipeline_deps()
     if t_start is None:
         t_start = time.time()
 
@@ -191,6 +245,8 @@ def run_localize(
         fallback = output_dir / '_probmap_fallback'
         _make_fallback_probmap(input_dir, fallback, logger)
         probmap_dir = fallback
+
+    logger.info("{:-^80}".format(" NPC Tumour Localisation "))
 
     run_inference_pipeline(
         cfg=seg_cfg,
@@ -216,6 +272,7 @@ def run_localize(
     return output_dir
 
 
+
 def run_discrimination(
     input_dir: Path,
     probmap_dir: Path,
@@ -224,8 +281,10 @@ def run_discrimination(
     id_globber: str,
     id_list: Optional[str],
     logger: MNTSLogger,
+    dual_crop: bool = False,
 ) -> None:
     """Run rAIdiologist inference with self-attention / playback maps enabled."""
+    _import_pipeline_deps()
     logger.info("{:-^80}".format(" rAIdiologist Discrimination "))
 
     # PMI controller accepts id_list as None, a list, or a file path in inference mode.
@@ -264,7 +323,7 @@ def run_discrimination(
     )
 
     solver_cfg = rAIdiologistSolverCFG(
-        net=create_rAIdiologist_v5_1(),
+        net=create_rAIdiologist_v5_1(rai_dual_crop_inference=dual_crop),
         batch_size=8,
         unpack_key_inference=['input'],
         rAI_inf_save_playbacks=True,
@@ -289,6 +348,7 @@ def run_discrimination(
         controller.solver_cfg = solver_cfg
         controller.data_loader_cfg = data_loader_cfg
         controller.exec()
+
 
 
 # ---------------------------------------------------------------------------
@@ -328,6 +388,7 @@ def normalize_cmd(
     INPUT_DIR   Directory of .nii.gz files (or DICOM series).
     OUTPUT_DIR  Where NyulNormalizer/ and HuangThresholding/ are written.
     """
+    _import_pipeline_deps()
     output_dir.mkdir(parents=True, exist_ok=True)
     with MNTSLogger(str(output_dir / 'normalize.log'), 'npc_normalize',
                     verbose=True, keep_file=True, log_level='debug') as logger:
@@ -409,6 +470,7 @@ def localize_cmd(
     if run_norm and probmap_dir is not None:
         raise click.UsageError("--run-norm and --probmap-dir are mutually exclusive.")
 
+    _import_pipeline_deps()
     output_dir.mkdir(parents=True, exist_ok=True)
     t_start = time.time()
 
@@ -485,6 +547,8 @@ def localize_cmd(
 @click.option('--id-list',
               default=None, type=str,
               help="Comma-separated case IDs, or path to a .txt/.ini file.")
+@click.option('--dual-crop/--no-dual-crop', default=False, show_default=True,
+              help="Inference-time half-patch dual-view path.")
 def discriminate_cmd(
     input_dir: Path,
     probmap_dir: Path,
@@ -492,6 +556,7 @@ def discriminate_cmd(
     checkpoint: Path,
     id_globber: str,
     id_list: Optional[str],
+    dual_crop: bool,
 ) -> None:
     """Run rAIdiologist discrimination and generate self-attention playback maps.
 
@@ -499,6 +564,7 @@ def discriminate_cmd(
     PROBMAP_DIR  Segmentation .nii.gz files from the ``localize`` step.
     OUTPUT_DIR   Where results.csv and SelfAttention/ maps are written.
     """
+    _import_pipeline_deps()
     output_dir.mkdir(parents=True, exist_ok=True)
     with MNTSLogger(str(output_dir / 'discriminate.log'), 'npc_discriminate',
                     verbose=True, keep_file=True, log_level='debug') as logger:
@@ -517,8 +583,10 @@ def discriminate_cmd(
             id_globber=id_globber,
             id_list=resolved_id_list,
             logger=logger,
+            dual_crop=dual_crop,
         )
         logger.info(f"Discrimination results → {output_dir}")
+
 
 
 # ── pipeline ─────────────────────────────────────────────────────────────────
@@ -554,6 +622,8 @@ def discriminate_cmd(
               help="Copy coarse/fine segmentation and normalised images into output-dir.")
 @click.option('--debug', is_flag=True,
               help="Limit processing to the first three cases (quick sanity check).")
+@click.option('--dual-crop/--no-dual-crop', default=False, show_default=True,
+              help="Inference-time half-patch dual-view path.")
 def pipeline(
     input_dir: Path,
     output_dir: Path,
@@ -565,12 +635,14 @@ def pipeline(
     skip_norm: bool,
     keep_intermediate: bool,
     debug: bool,
+    dual_crop: bool,
 ) -> None:
     """End-to-end NPC screening: normalisation → segmentation → discrimination → playback maps.
 
     INPUT_DIR   Directory of DICOM series or .nii.gz files.
     OUTPUT_DIR  Where all results are written.
     """
+    _import_pipeline_deps()
     output_dir.mkdir(parents=True, exist_ok=True)
     t_start = time.time()
 
@@ -596,15 +668,13 @@ def pipeline(
 
         with tempfile.TemporaryDirectory() as _tmp:
             tmp = Path(_tmp)
+            normed_dir = tmp / 'normed'
 
-            # ── Steps 1–2: Normalisation ───────────────────────────────────
             if not skip_norm:
                 nyul_dir, huang_dir = run_normalize(
-                    input_dir, tmp / 'normalised', norm_graph, norm_states, logger, debug=debug
-                )
+                    input_dir, normed_dir, norm_graph, norm_states, logger, debug)
             else:
                 logger.info("Skipping normalisation; symlinking input as NyulNormalizer.")
-                normed_dir = tmp / 'normalised'
                 normed_dir.mkdir()
                 nyul_dir  = normed_dir / 'NyulNormalizer'
                 huang_dir = normed_dir / 'HuangThresholding'
@@ -648,11 +718,503 @@ def pipeline(
                 id_globber=id_globber,
                 id_list=resolved_id_list,
                 logger=logger,
+                dual_crop=dual_crop,
             )
             logger.info(f"Discrimination results → {rai_out_dir}")
 
         elapsed = time.time() - t_start
         logger.info("{:=^80}".format(f" Pipeline Done (Total: {elapsed:.1f}s) "))
+
+
+# ── batch ────────────────────────────────────────────────────────────────────
+
+def _format_summary_table(rows: List[Dict[str, Any]]) -> str:
+    """Format a summary table for stdout."""
+    header = f"{'#':<3} {'Case':<30} {'Status':<10} {'P(malig)':<10} {'Prediction':<20} {'Dual':<6} {'Device':<8} {'Time(s)':<8}"
+    lines = [header]
+    for i, r in enumerate(rows, 1):
+        case = r['case'][:30]
+        status = r['status']
+        raw_score = r.get('score')
+        if isinstance(raw_score, (float, int)):
+            score = f"{raw_score:.4f}"
+        elif isinstance(raw_score, str) and raw_score.strip():
+            try:
+                score = f"{float(raw_score):.4f}"
+            except ValueError:
+                score = raw_score[:10]
+        else:
+            score = "-"
+        pred = (r.get('prediction') or '-')[:20]
+        raw_dual = r.get('dual_crop')
+        if isinstance(raw_dual, bool):
+            dual = "yes" if raw_dual else "no"
+        elif isinstance(raw_dual, str):
+            dual = "yes" if raw_dual.strip().lower() == "true" else "no"
+        else:
+            dual = "no"
+        device = r.get('device') or '-'
+        raw_elapsed = r.get('elapsed_s')
+        if isinstance(raw_elapsed, (float, int)):
+            elapsed = f"{raw_elapsed:.1f}"
+        elif isinstance(raw_elapsed, str) and raw_elapsed.strip():
+            try:
+                elapsed = f"{float(raw_elapsed):.1f}"
+            except ValueError:
+                elapsed = raw_elapsed[:8]
+        else:
+            elapsed = "-"
+        
+        line = f"{i:<3} {case:<30} {status:<10} {score:<10} {pred:<20} {dual:<6} {device:<8} {elapsed:<8}"
+        lines.append(line)
+        if r.get('error'):
+            err_text = str(r['error']).replace('\n', ' ')[:60]
+            lines.append(f"    Error: {err_text}")
+    
+    lines.append("-" * len(header))
+    ok = sum(1 for r in rows if r['status'] == 'ok')
+    failed = sum(1 for r in rows if r['status'] == 'failed')
+    skipped = sum(1 for r in rows if r['status'] == 'skipped')
+    lines.append(f"{len(rows)} cases: {ok} ok, {failed} failed, {skipped} skipped")
+    return "\n".join(lines)
+
+
+def _is_valid_png(path: Path) -> bool:
+    """Return True if path exists, is > 8 bytes, and starts with the PNG magic signature."""
+    if not path.is_file() or path.stat().st_size <= 8:
+        return False
+    try:
+        with open(path, 'rb') as f:
+            return f.read(8) == b'\x89PNG\r\n\x1a\n'
+    except OSError:
+        return False
+
+
+def _inspect_case_state(
+    stem: str,
+    output_dir: Path,
+    localize: bool,
+    dual_crop: bool,
+    normalize: bool,
+    existing_rows: Dict[str, Dict[str, Any]],
+    expected_slices: Optional[int] = None,
+) -> Tuple[bool, bool, Optional[Path]]:
+    """
+    Return (is_complete, needs_discrimination, precomputed_seg_path).
+    """
+    import inference_api as api
+    if expected_slices is None:
+        expected_slices = api.PATCH_SIZE[2] - 1
+
+    case_dir = output_dir / stem
+    seg_path = case_dir / 'segmentation.nii.gz'
+    grid_path = case_dir / 'attention_grid.png'
+    attn_dir = case_dir / 'attention'
+
+    # 1. Step 2 (Localisation)
+    valid_seg = False
+    if localize:
+        if seg_path.is_file() and seg_path.stat().st_size > 0:
+            try:
+                import SimpleITK as sitk
+                reader = sitk.ImageFileReader()
+                reader.SetFileName(str(seg_path))
+                reader.ReadImageInformation()
+                if reader.GetDimension() == 3:
+                    valid_seg = True
+            except Exception:
+                pass
+    else:
+        valid_seg = True # Not needed
+
+    # 2. Step 3 (Discrimination + PNGs + CSV)
+    valid_pngs = False
+    if _is_valid_png(grid_path) and attn_dir.is_dir():
+        expected_paths = [attn_dir / f'slice_{k:02d}.png' for k in range(expected_slices)]
+        if expected_slices > 0 and all(_is_valid_png(p) for p in expected_paths):
+            valid_pngs = True
+
+    row = existing_rows.get(stem)
+    valid_csv = (
+        bool(row) and row.get('status') == 'ok' and
+        row.get('dual_crop') == ('true' if dual_crop else 'false') and
+        row.get('localized') == ('true' if localize else 'false') and
+        row.get('normalized') == ('true' if normalize else 'false')
+    )
+
+    if valid_seg and valid_pngs and valid_csv:
+        return True, False, (seg_path if localize else None)
+    if valid_seg:
+        return False, True, (seg_path if localize else None)
+    return False, True, None
+
+
+def _write_results_csv(rows: List[Dict[str, Any]], path: Path) -> None:
+    """Write results to a CSV file atomically."""
+    fieldnames = [
+        'case', 'stem', 'input', 'status', 'score', 'prediction', 'decision_threshold',
+        'input_kind', 'normalized', 'localized', 'dual_crop', 'device', 'elapsed_s',
+        'input_hash', 'segmentation_path', 'attention_grid_path', 'attention_slices_dir',
+        'warnings', 'error'
+    ]
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', suffix='.csv', dir=str(path.parent), delete=False, newline='', encoding='utf-8') as f:
+            tmp_path = Path(f.name)
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            for r in rows:
+                row = r.copy()
+                for k, v in row.items():
+                    if isinstance(v, bool):
+                        row[k] = 'true' if v else 'false'
+                    elif isinstance(v, float) and k == 'score':
+                        row[k] = f"{v:.4f}"
+                    elif v is None:
+                        row[k] = ''
+                writer.writerow({k: row.get(k, '') for k in fieldnames})
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+@cli.command('batch')
+@click.argument('inputs', nargs=-1, required=True, type=click.Path(exists=True, path_type=Path))
+@click.option('--checkpoint', required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="rAIdiologist checkpoint, e.g. `models_weights/rAIdiologist_B01.pt` (NDA-gated; see models_weights/instructions-to-obtain-model-weights.md).")
+@click.option('--models-dir', type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="Directory with `Normalization-T2w-fs/` and `checkpoints/NPC_segment_T2WFS_v1.0.pt`, e.g. `models_weights/`. Required unless both --skip-normalization and --skip-localization are set.")
+@click.option('-o', '--output-dir', type=click.Path(file_okay=False, path_type=Path), default='npc_batch_output', show_default=True,
+              help="Created if missing. Existing per-case outputs and results.csv are overwritten.")
+@click.option('--skip-normalization', is_flag=True, help="NIfTI only: inputs are already Nyul-normalised. DICOM is always converted and normalised.")
+@click.option('--skip-localization', is_flag=True, help="Skip tumour segmentation; centre-crop instead (no mask, no contour).")
+@click.option('--dual-crop/--no-dual-crop', default=False, show_default=True, help="Inference-time half-patch dual-view path.")
+@click.option('--device', type=click.Choice(['auto', 'cpu', 'cuda', 'mps']), default='auto', show_default=True)
+@click.option('--all-series', is_flag=True, help="Score every T2w-fs series of each DICOM input as its own case.")
+@click.option('--series-uid', type=str, help="Score only this SeriesInstanceUID in each DICOM input.")
+@click.option('--include-non-t2w-fs', is_flag=True, help="With --all-series: also score non-T2w-fs series (with a warning).")
+@click.option('--no-cache', is_flag=True, help="Bypass the preprocessing/result caches (no read, no write).")
+@click.option('--clear-cache', is_flag=True, help="Clear the preprocessing cache (~/.cache/npc-pipeline/preprocess) before running.")
+@click.option('--contour/--no-contour', default=True, show_default=True, help="Draw the tumour contour on attention PNGs (when localisation ran).")
+@click.option('--attention-reduce', type=click.Choice(['mean', 'max']), default='mean', show_default=True, help="How attention layers are combined for the PNGs.")
+@click.option('--resume', is_flag=True, help="Resume from a previous interrupted run by inspecting output-dir and results.csv.")
+def batch_cmd(
+    inputs: Tuple[Path, ...],
+    checkpoint: Path,
+    models_dir: Optional[Path],
+    output_dir: Path,
+    skip_normalization: bool,
+    skip_localization: bool,
+    dual_crop: bool,
+    device: str,
+    all_series: bool,
+    series_uid: Optional[str],
+    include_non_t2w_fs: bool,
+    no_cache: bool,
+    clear_cache: bool,
+    contour: bool,
+    attention_reduce: str,
+    resume: bool,
+) -> None:
+    """Batch process multiple NPC screening cases with UI-parity features."""
+    import inference_api as api
+
+    # 1. Validation
+    if series_uid and all_series:
+        raise click.UsageError("--series-uid and --all-series are mutually exclusive.")
+    if include_non_t2w_fs and not all_series:
+        raise click.UsageError("--include-non-t2w-fs requires --all-series.")
+    
+    needs_models = not (skip_normalization and skip_localization)
+    if needs_models and not models_dir:
+        raise click.UsageError("--models-dir (e.g. models_weights/) is required unless both --skip-normalization and --skip-localization are set.")
+
+    if models_dir:
+        if not skip_localization:
+            seg_cp = models_dir / 'checkpoints' / 'NPC_segment_T2WFS_v1.0.pt'
+            if not seg_cp.exists():
+                raise click.UsageError(f"Segmentation checkpoint not found at {seg_cp}. Pass --skip-localization to proceed without it.")
+        if not skip_normalization:
+            norm_dir = models_dir / 'Normalization-T2w-fs'
+            if not norm_dir.is_dir():
+                raise click.UsageError(f"Normalization states not found at {norm_dir}.")
+
+    if clear_cache:
+        api.clear_all_caches()
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    
+    # 2. Input grouping
+    # Groups: List[Tuple[label, List[Path], is_dicom]]
+    groups = []
+    nifti_group = []
+    dicom_group = []
+    
+    for p in inputs:
+        if p.is_dir():
+            groups.append((p.name, [p], False)) # API detects kind
+        elif p.suffix.lower() == '.zip':
+            groups.append((p.stem, [p], False))
+        elif p.name.lower().endswith(('.nii', '.nii.gz')):
+            nifti_group.append(p)
+        elif p.suffix.lower() in (('.dcm', '.ima')) or (p.is_file() and p.stat().st_size > 128):
+            # Check for DICM magic if no extension
+            is_dicom = False
+            if p.suffix.lower() in (('.dcm', '.ima')):
+                is_dicom = True
+            else:
+                with open(p, 'rb') as f:
+                    f.seek(128)
+                    if f.read(4) == b'DICM':
+                        is_dicom = True
+            
+            if is_dicom:
+                dicom_group.append(p)
+            else:
+                groups.append((p.name, [p], False)) # Let API fail it
+        else:
+            groups.append((p.name, [p], False))
+
+    if nifti_group:
+        groups.append(("NIfTI files", nifti_group, False))
+    if dicom_group:
+        # Label by common parent
+        label = dicom_group[0].parent.name if dicom_group else "DICOM files"
+        groups.append((label, dicom_group, True))
+
+    # 3. Processing
+    results_rows = []
+    existing_rows_by_stem = {}
+    results_csv_path = output_dir / 'results.csv'
+    if resume and results_csv_path.exists():
+        try:
+            with open(results_csv_path, 'r', encoding='utf-8') as f:
+                reader = csv.DictReader(f)
+                for r in reader:
+                    if r.get('stem'):
+                        existing_rows_by_stem[r['stem']] = r
+        except Exception as e:
+            click.echo(f"Warning: could not read existing results.csv for resume: {e}", err=True)
+
+    used_stems = set()
+    resumed_count = 0
+
+    for label, paths, is_dicom in groups:
+        click.echo(f"Processing group: {label}", err=True)
+        
+        # Handle DICOM validation for skips
+        if is_dicom and not models_dir:
+            row = {
+                'case': label, 'status': 'failed', 'input': " ".join(str(p) for p in paths),
+                'error': "DICOM input is always converted and normalised; pass --models-dir (e.g. models_weights/)"
+            }
+            results_rows.append(row)
+            _write_results_csv(results_rows, results_csv_path)
+            continue
+
+        try:
+            # Discovery + streaming phase: keep tmp_dir alive while extracted zip files are processed
+            tmp_dir = Path(tempfile.mkdtemp(prefix="npc_batch_scout_"))
+            try:
+                kind, files = api.detect_input(paths, tmp_dir / "expand")
+                if kind == "dicom" and not models_dir:
+                    row = {
+                        'case': label, 'status': 'failed', 'input': " ".join(str(p) for p in paths),
+                        'error': "DICOM input is always converted and normalised; pass --models-dir (e.g. models_weights/)"
+                    }
+                    results_rows.append(row)
+                    _write_results_csv(results_rows, results_csv_path)
+                    continue
+
+                cases = []
+                skipped_series = []
+                if kind == "dicom":
+                    if all_series:
+                        series = api.list_dicom_series(files, tmp_dir / "scan")
+                        for s in series:
+                            name = f"{s.description or 'series'} (#{s.series_number or '?'})"
+                            if s.is_t2w_fs or include_non_t2w_fs:
+                                cases.append((name, s.files, s.uid, not s.is_t2w_fs))
+                            else:
+                                skipped_series.append((name, "Skipped: series not identified as T2w-fs "
+                                                             "(the model is trained on T2w-fs images)."))
+                        if not cases:
+                            raise api.InputError("No T2w-fs series found in the upload. Select a series explicitly or allow "
+                                                 "non-T2w-fs series.")
+                    else:
+                        cases = [("DICOM series", files, series_uid, False)]
+                else:
+                    names = [f.name for f in files]
+                    cases = [(f"{f.parent.name}/{f.name}" if names.count(f.name) > 1 else f.name, [f], None, False)
+                             for f in files]
+
+                effective_normalize = (kind == 'dicom') or (not skip_normalization)
+
+                for name, case_files, uid, non_t2w in cases:
+                    # Case naming
+                    case_name = name
+                    if all_series and kind == 'dicom':
+                        case_name = f"{label}/{name}"
+                    elif kind == 'dicom' and not all_series:
+                        case_name = label
+                    
+                    # Stem sanitization
+                    stem_base = name
+                    if stem_base.endswith('.nii.gz'): stem_base = stem_base[:-7]
+                    elif stem_base.endswith('.nii'): stem_base = stem_base[:-4]
+                    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem_base).strip("._") or "case"
+                    
+                    # De-duplicate stem
+                    orig_stem = stem
+                    counter = 2
+                    while stem in used_stems:
+                        stem = f"{orig_stem}_{counter}"
+                        counter += 1
+                    used_stems.add(stem)
+
+                    # Resume check
+                    is_complete, needs_disc, precomputed_seg = False, True, None
+                    if resume:
+                        is_complete, needs_disc, precomputed_seg = _inspect_case_state(
+                            stem, output_dir, not skip_localization, dual_crop, effective_normalize, existing_rows_by_stem
+                        )
+                    
+                    if is_complete:
+                        resumed_count += 1
+                        old_row = existing_rows_by_stem[stem]
+                        row = {k: old_row.get(k, '') for k in old_row}
+                        results_rows.append(row)
+                        click.echo(f"Resumed case: {case_name} ({stem})", err=True)
+                        continue
+
+                    # Run inference for this single case
+                    res = None
+                    try:
+                        res = api.run_inference(
+                            case_files,
+                            normalize=not skip_normalization,
+                            localize=not skip_localization,
+                            rai_dual_crop_inference=dual_crop,
+                            with_attention=True,
+                            device=device,
+                            checkpoint=checkpoint,
+                            models_dir=models_dir,
+                            series_uid=uid,
+                            progress=lambda frac, msg: click.echo(f"[{frac:4.0%}] {case_name}: {msg}", err=True),
+                            use_cache=not no_cache,
+                            precomputed_seg=precomputed_seg
+                        )
+                        if non_t2w:
+                            from dataclasses import replace
+                            res = replace(res, warnings=list(res.warnings) + [
+                                "This series was not identified as T2w-fs; the model is trained on T2w-fs images, so "
+                                "the score may be unreliable."])
+                        
+                        row = {
+                            'case': case_name,
+                            'stem': stem,
+                            'input': " ".join(str(p) for p in case_files),
+                            'status': 'ok',
+                            'normalized': res.normalized,
+                            'localized': res.segmentation_image is not None,
+                            'dual_crop': res.dual_crop,
+                            'device': res.device,
+                            'input_kind': res.input_kind,
+                            'input_hash': res.input_hash,
+                            'warnings': " | ".join(res.warnings) if res.warnings else "",
+                            'score': res.score,
+                            'prediction': res.label,
+                            'decision_threshold': api.DECISION_THRESHOLD,
+                            'elapsed_s': res.elapsed_s,
+                        }
+
+                        if dual_crop and not res.dual_crop:
+                            row['warnings'] = (row['warnings'] + " | " if row['warnings'] else "") + "Dual-crop requested but not used by model"
+
+                        # Write outputs atomically
+                        case_dir = output_dir / stem
+                        case_dir.mkdir(parents=True, exist_ok=True)
+                        
+                        if res.segmentation_image is not None:
+                            seg_path = case_dir / 'segmentation.nii.gz'
+                            with tempfile.NamedTemporaryFile(suffix=".nii.gz", dir=str(case_dir), delete=False) as tmp:
+                                tmp_path = Path(tmp.name)
+                            try:
+                                api.export_segmentation(res, tmp_path)
+                                os.replace(tmp_path, seg_path)
+                            except BaseException:
+                                tmp_path.unlink(missing_ok=True)
+                                raise
+                            row['segmentation_path'] = str(seg_path.relative_to(output_dir))
+                        
+                        from attention_render import save_attention_pngs
+                        png_res = save_attention_pngs(
+                            res.volume, res.attention, case_dir,
+                            segmentation=res.segmentation,
+                            reduce=attention_reduce,
+                            contour=contour
+                        )
+                        row['attention_grid_path'] = str(png_res['grid'].relative_to(output_dir))
+                        row['attention_slices_dir'] = str(Path(png_res['slices_dir']).relative_to(output_dir))
+                        
+                    except api.ModelUnavailableError:
+                        raise
+                    except Exception as e:
+                        row = {
+                            'case': case_name, 'stem': stem, 'input': " ".join(str(p) for p in case_files),
+                            'status': 'failed', 'error': str(e)
+                        }
+                    finally:
+                        del res
+                    results_rows.append(row)
+                    _write_results_csv(results_rows, results_csv_path)
+
+                for skip_name, skip_msg in skipped_series:
+                    case_name = f"{label}/{skip_name}"
+                    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", skip_name).strip("._") or "case"
+                    orig_stem = stem
+                    counter = 2
+                    while stem in used_stems:
+                        stem = f"{orig_stem}_{counter}"
+                        counter += 1
+                    used_stems.add(stem)
+                    results_rows.append({
+                        'case': case_name, 'stem': stem, 'input': " ".join(str(p) for p in paths),
+                        'status': 'skipped', 'error': skip_msg,
+                    })
+                    _write_results_csv(results_rows, results_csv_path)
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        except api.ModelUnavailableError as e:
+            click.echo(f"Fatal error: {e}", err=True)
+            _write_results_csv(results_rows, results_csv_path)
+            click.echo(_format_summary_table(results_rows))
+            click.echo(f"Results: {results_csv_path}")
+            sys.exit(3)
+        except Exception as e:
+            results_rows.append({
+                'case': label, 'status': 'failed', 'input': " ".join(str(p) for p in paths),
+                'error': str(e)
+            })
+            _write_results_csv(results_rows, results_csv_path)
+            continue
+
+    # 4. Finalize
+    summary = _format_summary_table(results_rows)
+    if resumed_count > 0:
+        summary = summary.replace(" ok,", f" ok ({resumed_count} resumed),")
+    
+    click.echo(summary)
+    click.echo(f"Results: {results_csv_path}")
+    
+    if any(r.get('status') == 'failed' for r in results_rows):
+        sys.exit(1)
+
+
 
 
 if __name__ == '__main__':

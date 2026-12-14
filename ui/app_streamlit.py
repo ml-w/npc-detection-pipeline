@@ -25,8 +25,11 @@ import numpy as np
 import streamlit as st
 from packaging.version import Version
 from PIL import Image
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "discrimination_module" / "ui" / "results_viewer"))
 
 from inference_api import (CaseOutcome, InputError, ModelUnavailableError, axial_view,  # noqa: E402
