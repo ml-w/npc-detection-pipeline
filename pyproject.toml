@@ -93,11 +93,12 @@ py-modules = ["cli_inference", "inference_api", "attention_render", "data_prepar
 where = [".", "discrimination_module", "localisation_module"]
 include = ["utils*", "rAIdiologist*", "loctexthist*"]
 exclude = ["tests*", "docs*"]
+namespaces = false
 
 [tool.setuptools.package-data]
 "utils" = ["assets/*"]
 "rAIdiologist" = ["config/**/*.yaml", "config/**/*.yml"]
-"loctexthist"  = ["cli/assets/*.yaml"]
+"loctexthist"  = ["cli/assets/*.yaml", "config/**/*.yaml", "config/**/*.yml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -118,3 +119,7 @@ target-version = ["py39", "py310"]
 [tool.ruff]
 line-length = 100
 target-version = "py39"
+extend-exclude = ["discrimination_module", "localisation_module"]
+
+[tool.ruff.lint]
+select = ["E9", "F63", "F7", "F82", "E711", "E712", "E722"]
