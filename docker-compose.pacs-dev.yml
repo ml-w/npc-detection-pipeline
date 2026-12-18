@@ -1,0 +1,44 @@
+# Lightweight local Orthanc sandbox for PACS integration development & testing.
+# Usage:
+#   docker compose -f docker-compose.pacs-dev.yml up -d
+#   # Orthanc Explorer / HTTP / DICOMweb: http://127.0.0.1:8042
+#   # Orthanc DICOMweb root:             http://127.0.0.1:8042/dicom-web
+#   # Orthanc DIMSE C-ECHO/FIND/STORE:   127.0.0.1:4242 (AET: ORTHANC)
+#
+# To stop & wipe ephemeral test data:
+#   docker compose -f docker-compose.pacs-dev.yml down -v
+
+services:
+  orthanc-dev:
+    image: orthancteam/orthanc:latest
+    container_name: npc-orthanc-dev
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4242:4242"
+      - "127.0.0.1:8042:8042"
+    environment:
+      ORTHANC__NAME: "NPC Dev Orthanc"
+      ORTHANC__DICOM_AET: "ORTHANC"
+      ORTHANC__DICOM_PORT: "4242"
+      ORTHANC__DICOM_CHECK_CALLED_AET: "false"
+      ORTHANC__REMOTE_ACCESS_ALLOWED: "true"
+      ORTHANC__AUTHENTICATION_ENABLED: "false"
+      ORTHANC__DICOM_WEB__ENABLE: "true"
+      ORTHANC__DICOM_WEB__ROOT: "/dicom-web/"
+      ORTHANC__DICOM_WEB__ENABLE_WADO: "true"
+      ORTHANC__DICOM_WEB__ENABLE_STOW: "true"
+      # Allow local test C-MOVE target NPC_PIPELINE on host
+      ORTHANC__DICOM_MODALITIES: |
+        {
+          "NPC_PIPELINE": ["NPC_PIPELINE", "host.docker.internal", 11112]
+        }
+    volumes:
+      - orthanc_dev_data:/var/lib/orthanc/db
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8042/system >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  orthanc_dev_data:

@@ -193,6 +193,51 @@ Three interactive front-ends cover clinical screening, quick scoring, and offlin
 
 ---
 
+## PACS Integration (Orthanc / DIMSE / DICOMweb)
+
+The pipeline supports pulling MRI studies from a PACS (Orthanc, hospital DIMSE, or DICOMweb), running NPC screening locally, and optionally writing back research results as DICOM artifacts.
+
+### Configuration
+
+Copy [`pacs.example.yaml`](pacs.example.yaml) to `~/.config/npc-pipeline/pacs.yaml` (or a git-ignored `pacs.local.yaml`) and supply credentials via environment variables (`env:NPC_PACS_USERNAME`, `env:NPC_PACS_PASSWORD`, `env:NPC_PACS_TOKEN`) or `NPC_PACS_*` overrides (`NPC_PACS_PROFILE`, `NPC_PACS_HOST`, `NPC_PACS_PORT`, `NPC_PACS_AE_TITLE`, `NPC_PACS_ALLOW_PUSH`). Never commit real PACS hostnames, IPs, or credentials.
+
+### CLI Commands
+
+```bash
+# Verify connectivity to the configured PACS profile
+npc-screen pacs echo
+
+# Search studies/series by PatientID, StudyDate, or Modality
+npc-screen pacs search --patient-id 123456 --modality MR
+
+# Pull a study/series into an ephemeral directory and run screening
+npc-screen pacs pull --study-uid 1.2.840... --checkpoint models_weights/rAIdiologist_B01.pt
+
+# Start a local C-STORE SCP listener for auto-routing studies
+npc-screen pacs listen --port 11112 --checkpoint models_weights/rAIdiologist_B01.pt
+```
+
+### Explicit Opt-In Write-Back (`--push`)
+
+Write-back is **disabled by default** (`allow_push: false`). When explicitly enabled in config and requested with `--push`, `pacs/dicom_export.py` generates three study-linked research artifacts prefixed with `AI NPC Research` and marked research-use-only:
+- **Encapsulated PDF** (`1.2.840.10008.5.1.4.1.1.104.1`): Clinical screening summary report.
+- **Secondary Capture Series** (`1.2.840.10008.5.1.4.1.1.7`): Axial RGB self-attention heatmap slices with optional tumour contour.
+- **DICOM-SEG** (`1.2.840.10008.5.1.4.1.1.66.4`): Binary tumour segmentation mask aligned to the source slice stack.
+
+### Ephemeral Storage & PHI Redaction
+
+Pulled DICOM studies are staged in temporary directories and cleaned up after inference when ephemeral mode is enabled, and patient identifiers (name, ID, birth date) are redacted from pipeline logs (`redact_phi_logs: true`).
+
+### Local Orthanc Dev Sandbox
+
+For offline PACS testing without touching a live hospital archive, launch the local Orthanc container (DIMSE `:4242` and HTTP/DICOMweb `:8042`):
+
+```bash
+docker compose -f docker-compose.pacs-dev.yml up -d
+```
+
+---
+
 ### Training your own model
 
 Training is managed by [Guild AI](https://guild.ai/). All commands below should be run from the respective module directory.
@@ -291,6 +336,8 @@ pip install -e .
 # Optional extras:
 #   pip install -e ".[report]"      # Clinical PDF report generation (reportlab)
 #   pip install -e ".[ui,report]"   # Streamlit/Gradio UIs + PDF reporting
+#   pip install -e ".[pacs]"        # PACS DIMSE / DICOMweb integration
+#   pip install -e ".[pacs-full]"   # PACS + highdicom DICOM-SEG support
 #   pip install -e ".[dev]"         # pytest, pytest-cov, ruff, black
 ```
 
@@ -340,11 +387,15 @@ npc_detection_pipeline/
 ├── attention_render.py                       # PNG attention playback & contour rendering
 ├── data_preparation.py                       # Batch preprocessing helpers
 ├── Dockerfile                                # Multi-stage CLI / UI / GPU training image
+├── docker-compose.pacs-dev.yml               # Local Orthanc PACS dev sandbox (DIMSE + DICOMweb)
+├── pacs.example.yaml                         # Sanitized example PACS configuration template
 ├── pyproject.toml                            # Package metadata, extras, pytest/ruff/black config
 ├── requirements.txt                          # Core dependencies
 ├── .github/
 │   └── workflows/
 │       └── ci.yml                            # GitHub Actions CI (lint, test, package-smoke)
+├── pacs/                                     # PACS connectivity, PHI redaction & DICOM export
+│   └── dicom_export.py                       # Encapsulated PDF, SC heatmap & DICOM-SEG builders
 ├── ui/                                       # Web UIs & PACS viewer
 │   ├── app_streamlit.py                      # Clinical Streamlit screening & PACS viewer
 │   ├── app_gradio.py                         # Quick-score Gradio interface
@@ -358,6 +409,8 @@ npc_detection_pipeline/
 ├── tests/                                    # Automated test suite
 │   ├── test_batch_cli.py
 │   ├── test_inference_api_unit.py
+│   ├── test_pacs_export.py
+│   ├── test_pacs_series_server.py
 │   ├── test_report_gen.py
 │   └── test_ui_helpers.py
 ├── models_weights/                           # NDA-gated model weights (not bundled)
