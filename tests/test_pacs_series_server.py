@@ -36,6 +36,14 @@ def _clean_store():
     pss.clear_pacs_store()
 
 
+def _disable_media_storage(monkeypatch) -> None:
+    try:
+        from streamlit.web.server.media_file_handler import MediaFileHandler
+    except ImportError:
+        return
+    monkeypatch.setattr(MediaFileHandler, "_storage", None, raising=False)
+
+
 def _make_sample_result(
     shape: tuple[int, int, int] = (16, 12, 6),
     n_layers: int = 3,
@@ -113,6 +121,7 @@ class TestParsePacsFilename:
 
 class TestLazyEvaluation:
     def test_lazy_http_does_not_compute_attention_upfront(self, monkeypatch):
+        pytest.importorskip("streamlit")
         from streamlit.runtime.memory_media_file_storage import MemoryMediaFileStorage
         from streamlit.web.server.media_file_handler import MediaFileHandler
 
@@ -141,9 +150,7 @@ class TestLazyEvaluation:
         assert set(entry._attn_cache.keys()) == {"attn_head_2", "attn_max"}
 
     def test_inline_fallback_does_not_compute_attn_max_or_heads(self, monkeypatch):
-        from streamlit.web.server.media_file_handler import MediaFileHandler
-
-        monkeypatch.setattr(MediaFileHandler, "_storage", None, raising=False)
+        _disable_media_storage(monkeypatch)
 
         res = _make_sample_result(n_layers=3)
         manifest = pss.register_pacs_case("rid_fallback_lazy", res)
@@ -156,9 +163,7 @@ class TestLazyEvaluation:
 
 class TestSliceBytesAndQuantization:
     def test_mri_uint16_quantization_and_axial_orientation(self, monkeypatch):
-        from streamlit.web.server.media_file_handler import MediaFileHandler
-
-        monkeypatch.setattr(MediaFileHandler, "_storage", None, raising=False)
+        _disable_media_storage(monkeypatch)
 
         vol = np.zeros((10, 8, 4), dtype=np.float32)
         vol[1, 2, 2] = 100.0
@@ -179,9 +184,7 @@ class TestSliceBytesAndQuantization:
         np.testing.assert_array_equal(arr, expected_u16)
 
     def test_constant_volume_returns_all_zeros_and_safe_window(self, monkeypatch):
-        from streamlit.web.server.media_file_handler import MediaFileHandler
-
-        monkeypatch.setattr(MediaFileHandler, "_storage", None, raising=False)
+        _disable_media_storage(monkeypatch)
 
         vol = np.full((6, 6, 3), 42.0, dtype=np.float32)
         attn = np.full((2, 6, 6, 3), 7, dtype=np.int16)
@@ -198,9 +201,7 @@ class TestSliceBytesAndQuantization:
         assert np.all(np.frombuffer(attn_bytes, dtype=np.uint8) == 0)
 
     def test_attention_and_seg_channels(self, monkeypatch):
-        from streamlit.web.server.media_file_handler import MediaFileHandler
-
-        monkeypatch.setattr(MediaFileHandler, "_storage", None, raising=False)
+        _disable_media_storage(monkeypatch)
 
         res = _make_sample_result(shape=(14, 10, 5), n_layers=3)
         manifest = pss.register_pacs_case("rid_channels", res)
@@ -299,12 +300,11 @@ class TestLRUEviction:
 
 class TestMediaFileHandlerHook:
     def test_returns_false_when_storage_uninitialized(self, monkeypatch):
-        from streamlit.web.server.media_file_handler import MediaFileHandler
-
-        monkeypatch.setattr(MediaFileHandler, "_storage", None, raising=False)
+        _disable_media_storage(monkeypatch)
         assert pss.install_pacs_media_hook() is False
 
     def test_intercepts_pacs_and_passes_through_normal_media(self, monkeypatch):
+        pytest.importorskip("streamlit")
         from streamlit.runtime.media_file_storage import (
             MediaFileKind,
             MediaFileStorageError,
@@ -357,9 +357,7 @@ class TestMediaFileHandlerHook:
 
 class TestInlineFallbackAndManifest:
     def test_inline_fallback_decodes_to_exact_shapes_and_json_serializable(self, monkeypatch):
-        from streamlit.web.server.media_file_handler import MediaFileHandler
-
-        monkeypatch.setattr(MediaFileHandler, "_storage", None, raising=False)
+        _disable_media_storage(monkeypatch)
 
         res = _make_sample_result(shape=(14, 10, 5), n_layers=3)
         manifest = pss.register_pacs_case("rid__weird!!prefix", res)
@@ -402,9 +400,7 @@ class TestInlineFallbackAndManifest:
         )
 
     def test_no_attention_no_seg_manifest_fields(self, monkeypatch):
-        from streamlit.web.server.media_file_handler import MediaFileHandler
-
-        monkeypatch.setattr(MediaFileHandler, "_storage", None, raising=False)
+        _disable_media_storage(monkeypatch)
 
         res = _make_sample_result(shape=(10, 8, 7), with_attn=False, with_seg=False)
         manifest = pss.register_pacs_case("rid_plain", res)
@@ -431,9 +427,7 @@ class TestInlineFallbackAndManifest:
 
 class TestNonSquareOrientation:
     def test_nonsquare_128_96_8_orientation_and_dimensions(self, monkeypatch):
-        from streamlit.web.server.media_file_handler import MediaFileHandler
-
-        monkeypatch.setattr(MediaFileHandler, "_storage", None, raising=False)
+        _disable_media_storage(monkeypatch)
 
         vol = np.zeros((128, 96, 8), dtype=np.float32)
         attn = np.zeros((2, 128, 96, 8), dtype=np.int16)
