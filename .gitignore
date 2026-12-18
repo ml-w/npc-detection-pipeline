@@ -6,7 +6,11 @@
 __pycache__
 
 # secrets / local config
+.env
+.env.local
 .env*
+pacs.local.yaml
+*.secret.yaml
 
 # Others
 .DS_Store

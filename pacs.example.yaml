@@ -1,0 +1,96 @@
+# Example PACS Configuration for NPC Detection Pipeline
+# ---------------------------------------------------------------------------
+# Copy to ~/.config/npc-pipeline/pacs.yaml (or pacs.local.yaml, git-ignored)
+# and supply secrets via environment variables — NEVER commit real hostnames,
+# IP addresses, usernames, or passwords.
+#
+# Supported secret reference syntax:
+#   "env:VAR_NAME"  -> reads os.environ["VAR_NAME"] at runtime
+#
+# Global environment overrides (optional):
+#   NPC_PACS_PROFILE, NPC_PACS_HOST, NPC_PACS_PORT, NPC_PACS_AE_TITLE,
+#   NPC_PACS_USERNAME, NPC_PACS_PASSWORD, NPC_PACS_ALLOW_PUSH
+
+default_profile: orthanc_research
+
+profiles:
+  # -------------------------------------------------------------------------
+  # 1. Orthanc Research Server (Hybrid DIMSE + HTTP/DICOMweb)
+  #    Matches the local dev sandbox (docker-compose.pacs-dev.yml) or a TLS-
+  #    proxied research Orthanc instance.
+  # -------------------------------------------------------------------------
+  orthanc_research:
+    description: "Research Orthanc PACS (hybrid DIMSE + DICOMweb)"
+    protocol: hybrid  # dimse | dicomweb | orthanc | hybrid
+
+    # Local AE identity for C-ECHO / C-FIND / C-MOVE / C-STORE SCP
+    local_ae_title: NPC_PIPELINE
+    local_scp_port: 11112
+
+    # DIMSE peer endpoint (Orthanc default DICOM port is 4242)
+    dimse:
+      host: pacs.example.org
+      port: 4242
+      remote_ae_title: ORTHANC
+      use_tls: false
+
+    # Orthanc REST & DICOMweb endpoint (use https:// in production)
+    http:
+      base_url: "https://pacs.example.org:8042"
+      dicomweb_root: "/dicom-web"
+      verify_tls: true
+      timeout_s: 30
+
+    # Credentials resolved from environment variables
+    auth:
+      username: "env:NPC_PACS_USERNAME"
+      password: "env:NPC_PACS_PASSWORD"
+      bearer_token: "env:NPC_PACS_TOKEN"
+
+    # Safety & write-back guardrails (push is disabled by default)
+    allow_push: false
+    series_prefix: "AI NPC Research"
+    ephemeral_pull_dir: "/tmp/npc_pacs_ephemeral"
+    redact_phi_logs: true
+
+  # -------------------------------------------------------------------------
+  # 2. Classic Hospital PACS (DIMSE-only C-FIND / C-MOVE / C-STORE)
+  # -------------------------------------------------------------------------
+  hospital_dimse:
+    description: "Hospital clinical archive (DIMSE C-FIND / C-MOVE)"
+    protocol: dimse
+    local_ae_title: NPC_RESEARCH_AE
+    local_scp_port: 11112
+
+    dimse:
+      host: dicom-archive.example.org
+      port: 104
+      remote_ae_title: HOSPITAL_PACS
+      use_tls: true
+      tls_ca_cert: "/etc/ssl/certs/hospital-pacs-ca.pem"
+      tls_client_cert: "/etc/ssl/certs/npc-client.crt"
+      tls_client_key: "/etc/ssl/private/npc-client.key"
+
+    allow_push: false
+    series_prefix: "AI NPC Research"
+    redact_phi_logs: true
+
+  # -------------------------------------------------------------------------
+  # 3. Cloud / Enterprise DICOMweb (QIDO-RS / WADO-RS / STOW-RS)
+  # -------------------------------------------------------------------------
+  dicomweb_cloud:
+    description: "DICOMweb-only enterprise/cloud archive"
+    protocol: dicomweb
+
+    http:
+      base_url: "https://dicomweb.example.org"
+      dicomweb_root: "/v1/studies"
+      verify_tls: true
+      timeout_s: 60
+
+    auth:
+      bearer_token: "env:NPC_PACS_TOKEN"
+
+    allow_push: false
+    series_prefix: "AI NPC Research"
+    redact_phi_logs: true

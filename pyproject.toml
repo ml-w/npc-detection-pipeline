@@ -82,6 +82,17 @@ dev = [
     "black>=23.0",
     "ruff>=0.1.0",
 ]
+pacs = [
+    "pydicom>=2.4.0",
+    "pynetdicom>=2.0.0",
+    "requests>=2.31.0",
+]
+pacs-full = [
+    "pydicom>=2.4.0",
+    "pynetdicom>=2.0.0",
+    "requests>=2.31.0",
+    "highdicom>=0.22.0",
+]
 
 [project.scripts]
 npc-screen = "cli_inference:cli"
@@ -91,7 +102,7 @@ py-modules = ["cli_inference", "inference_api", "attention_render", "data_prepar
 
 [tool.setuptools.packages.find]
 where = [".", "discrimination_module", "localisation_module"]
-include = ["utils*", "rAIdiologist*", "loctexthist*"]
+include = ["utils*", "pacs*", "rAIdiologist*", "loctexthist*"]
 exclude = ["tests*", "docs*"]
 namespaces = false
 
