@@ -1,12 +1,18 @@
 import sys
 import os
 from pathlib import Path
-sys.path.append(str(Path('').absolute().parent))
+import unittest
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("einops")
+pytest.importorskip("mnts")
+pytest.importorskip("pytorch_model_summary")
+
+sys.path.append(str(Path(__file__).resolve().parent.parent))
 
 from rAIdiologist.config.network.lstm_rater import *
 from einops import rearrange
-import unittest
-import torch
 from torch.nn.utils.rnn import pack_padded_sequence, pad_sequence, unpack_sequence, pad_packed_sequence, pack_sequence
 from mnts.mnts_logger import MNTSLogger
 from pytorch_model_summary.model_summary import summary

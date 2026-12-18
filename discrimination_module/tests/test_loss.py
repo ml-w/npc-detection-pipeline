@@ -1,5 +1,7 @@
 import unittest
-import torch
+import pytest
+
+torch = pytest.importorskip("torch")
 from rAIdiologist.config.loss import *
 
 class TestLossFunction(unittest.TestCase):
@@ -47,7 +49,9 @@ class TestLossFunction(unittest.TestCase):
         self.assertEqual(0, out.dim())
 
         # Test logic
-        correct_prediction = torch.as_tensor([-10, -10, -10, -10, 10, 10, 10, 10, 10, 10]).float().cuda()
+        correct_prediction = torch.as_tensor([-10, -10, -10, -10, 10, 10, 10, 10, 10, 10]).float()
+        if torch.cuda.is_available():
+            correct_prediction = correct_prediction.cuda()
         with torch.no_grad():
             l = loss_func(correct_prediction.reshape(-1, 1), dummy_target.float().reshape(-1, 1))
             self.assertAlmostEqual(l.cpu().item(), 0, delta=1E-4)
@@ -64,7 +68,9 @@ class TestLossFunction(unittest.TestCase):
             [10, 0.8, 10],
             [10, 0.8, 10],
             [10, 0.8, 10],
-        ]).cuda()
+        ])
+        if torch.cuda.is_available():
+            dummy_input = dummy_input.cuda()
         with torch.no_grad():
             l = loss_func(dummy_input.float(), dummy_target.float())
             print(l)

@@ -1,7 +1,17 @@
 import sys
-import os
+import unittest
 from pathlib import Path
-sys.path.append(str(Path('').absolute().parent))
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("einops")
+pytest.importorskip("mnts")
+pytest.importorskip("pytorch_med_imaging")
+pytest.importorskip("pytorch_model_summary")
+
+_DISC_ROOT = Path(__file__).resolve().parent.parent
+if str(_DISC_ROOT) not in sys.path:
+    sys.path.insert(0, str(_DISC_ROOT))
 
 from rAIdiologist.config.network.rAIdiologist import *
 from rAIdiologist.config.network.slicewise_ran import *
@@ -10,16 +20,16 @@ from rAIdiologist.config.network.ViT3d.models import ViTVNetImg2Pred, CONFIGS
 from rAIdiologist.config.network.cnn import *
 from rAIdiologist.config.rAIdiologistCFG import *
 from rAIdiologist.solvers import *
-import unittest
-import torch
 from einops.layers.torch import Rearrange
 from mnts.mnts_logger import MNTSLogger
 from pytorch_med_imaging.controller import PMIController
 from pytorch_model_summary.model_summary import summary
 
+
 class Test3DNetworks(unittest.TestCase):
     def __init__(self, *args, **kwargs):
         super(Test3DNetworks, self).__init__(*args, **kwargs)
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     def setUp(self) -> None:
         if self.__class__.__name__ == 'Test3DNetworks':
@@ -27,16 +37,16 @@ class Test3DNetworks(unittest.TestCase):
         num_slice = 30
         num_data = 4
         torch.random.manual_seed(30)
-        self.sample_input_big = torch.rand(num_data, 1, 512, 512, num_slice).cuda()
-        self.sample_input = torch.rand(num_data, 1, 128, 128, num_slice).cuda()
-        self.sample_input_size1 = torch.rand(1, 1, 128, 128, num_slice).cuda()
-        self.sample_input_3d = torch.rand(num_data, 1, 128, 128, 128).cuda()
-        self.sample_input_3d_size1 = torch.rand(1, 1, 128, 128, 128).cuda()
+        self.sample_input_big = torch.rand(num_data, 1, 512, 512, num_slice, device=self.device)
+        self.sample_input = torch.rand(num_data, 1, 128, 128, num_slice, device=self.device)
+        self.sample_input_size1 = torch.rand(1, 1, 128, 128, num_slice, device=self.device)
+        self.sample_input_3d = torch.rand(num_data, 1, 128, 128, 128, device=self.device)
+        self.sample_input_3d_size1 = torch.rand(1, 1, 128, 128, 128, device=self.device)
         self.sample_input[0, ..., 14::].fill_(0)
-        self.sample_seg = torch.zeros_like(self.sample_input).cuda()
+        self.sample_seg = torch.zeros_like(self.sample_input, device=self.device)
         self.sample_seg[0, 0, 50, 50, 10:20].fill_(1)
         self.sample_seg[1, 0, 50, 50, 8:15].fill_(1)
-        self.sample_seg_size1 = torch.zeros_like(self.sample_input_size1).cuda()
+        self.sample_seg_size1 = torch.zeros_like(self.sample_input_size1, device=self.device)
         self.sample_seg_size1[0, 0, 50, 50, 10:20].fill_(1)
         self.expect_nonzero = torch.zeros([num_data, 1, num_slice], dtype=bool)
         self.expect_nonzero[0, ..., 9:21] = True
@@ -51,12 +61,10 @@ class Test3DNetworks(unittest.TestCase):
         with torch.no_grad():
             out = self.net(self.sample_input)
             try:
-                # Try to print the summary for convenience
                 summary(self.net, self.sample_input, show_input=True, print_summary=True, max_depth=2)
-            except:
+            except Exception:
                 pass
 
-            # Expected output: torch.Tensor or Tuple[torch.Tensor]
             if isinstance(out, torch.Tensor):
                 self.expect_dim(out, self.EXPECTED_DIM)
             elif isinstance(out, (list, tuple)):
@@ -68,7 +76,6 @@ class Test3DNetworks(unittest.TestCase):
     def test_input_bsize_1(self):
         with torch.no_grad():
             out = self.net(self.sample_input_size1)
-            # Expected output: torch.Tensor or Tuple[torch.Tensor]
             if isinstance(out, torch.Tensor):
                 self.expect_dim(out, self.EXPECTED_DIM)
             elif isinstance(out, (list, tuple)):
@@ -81,13 +88,13 @@ class Test3DNetworks(unittest.TestCase):
 class TestOldSWRAN(Test3DNetworks):
     def setUp(self) -> None:
         super(TestOldSWRAN, self).setUp()
-        self.net = SlicewiseAttentionRAN_old(1, 1).cuda()
+        self.net = SlicewiseAttentionRAN_old(1, 1).to(self.device)
 
 
 class TestRAIdiologist(Test3DNetworks):
     def setUp(self) -> None:
         super(TestRAIdiologist, self).setUp()
-        self.net = rAIdiologist(1, record=False).cuda()
+        self.net = rAIdiologist(1, record=False).to(self.device)
 
     def test_rAIdiologist_modes(self):
         with torch.no_grad():
@@ -118,13 +125,13 @@ class TestRAIdiologist(Test3DNetworks):
 class TestRAN25D(Test3DNetworks):
     def setUp(self) -> None:
         super(TestRAN25D, self).setUp()
-        self.net = RAN_25D(1, 1).cuda()
+        self.net = RAN_25D(1, 1).to(self.device)
 
 
 class TestSWRAN(Test3DNetworks):
     def setUp(self) -> None:
         super(TestSWRAN, self).setUp()
-        self.net = SlicewiseAttentionRAN(1, 1).cuda()
+        self.net = SlicewiseAttentionRAN(1, 1).to(self.device)
 
 
 # ==== TEST RAIs ====
@@ -132,14 +139,14 @@ class TestSWRAN(Test3DNetworks):
 class TestRAIv3(TestRAIdiologist):
     def setUp(self) -> None:
         super(TestRAIdiologist, self).setUp()
-        self.net = create_rAIdiologist_v3().cuda()
+        self.net = create_rAIdiologist_v3().to(self.device)
         del self.EXPECTED_DIM
 
 
 class TestRAIv5(TestRAIdiologist):
     def setUp(self) -> None:
         super(TestRAIdiologist, self).setUp()
-        self.net = create_rAIdiologist_v5().cuda()
+        self.net = create_rAIdiologist_v5().to(self.device)
 
     def expect_dim(self, out, expected_dim):
         if self.net._mode != 0:
@@ -150,24 +157,23 @@ class TestRAIv5(TestRAIdiologist):
 class TestRAIv5_1(TestRAIv5):
     def setUp(self) -> None:
         super(TestRAIdiologist, self).setUp()
-        self.net = create_rAIdiologist_v5_1().cuda()
+        self.net = create_rAIdiologist_v5_1().to(self.device)
 
 
 class TestRAIv5_1_focused(TestRAIv5):
     def setUp(self) -> None:
         super(TestRAIdiologist, self).setUp()
-        self.net = create_rAIdiologist_v5_1_focused().cuda()
+        self.net = create_rAIdiologist_v5_1_focused().to(self.device)
 
 
 class TestViT(Test3DNetworks):
     def setUp(self) -> None:
         super(TestViT, self).setUp()
         config = CONFIGS['ViT3d-Img2Pred']
-        # After encode, patch-size is (20, 20, 25), `config.patches.grid` must be able to fully divide the patch
         config.patches.grid = (10, 10, 25)
-        self.sample_input = torch.rand(4, 1, 320, 320, 25).cuda()
-        self.sample_input_size1 = torch.rand(1, 1, 320, 320, 25).cuda()
-        self.net = ViTVNetImg2Pred(config, num_classes=1, img_size=(320, 320, 25)).cuda()
+        self.sample_input = torch.rand(4, 1, 320, 320, 25, device=self.device)
+        self.sample_input_size1 = torch.rand(1, 1, 320, 320, 25, device=self.device)
+        self.net = ViTVNetImg2Pred(config, num_classes=1, img_size=(320, 320, 25)).to(self.device)
 
 
 class TestRAIController(unittest.TestCase):
@@ -182,13 +188,12 @@ class TestRAIController(unittest.TestCase):
         self.controller.solver_cfg.num_of_epochs = 2
         self.controller.solver_cfg.batch_size = 1
 
-    def __init__(self, *args,**kwargs):
+    def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         cfg = MyControllerCFG()
-        cfg.data_loader_val_cfg.augmentation = '../rAIdiologist/config/rAIdiologist_transform_inf.yaml'
-        cfg.plotting = False # Turn off plotting for controller test
+        cfg.data_loader_val_cfg.augmentation = str(_DISC_ROOT / 'rAIdiologist/config/rAIdiologist_transform_inf.yaml')
+        cfg.plotting = False
         self.controller = PMIController(cfg)
-        pass
 
     def test_s1_create(self):
         pass
@@ -214,15 +219,14 @@ class TestRAIFocusedController(TestRAIController):
         self.controller.solver_cfg.num_of_epochs = 2
         self.controller.solver_cfg.batch_size = 1
 
-    def __init__(self, *args,**kwargs):
+    def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         cfg = rAIControllerFocusedCFG()
-        cfg.data_loader_val_cfg.augmentation = '../rAIdiologist/config/rAIdiologist_transform_focused_inf.yaml'
+        cfg.data_loader_val_cfg.augmentation = str(_DISC_ROOT / 'rAIdiologist/config/rAIdiologist_transform_focused_inf.yaml')
         cfg.plotting = False
         self.controller = PMIController(cfg)
-        pass
-    
-    
+
+
 class TestOtherCNNs(Test3DNetworks):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -231,17 +235,17 @@ class TestOtherCNNs(Test3DNetworks):
             get_vgg16()
         ]
         self._logger = MNTSLogger['TestOtherCNNs']
-        
+
     def test_input(self):
         for n in self.nets:
             self._logger.info(f"Testing network: {type(n)}")
-            self.net = n.cuda()
+            self.net = n.to(self.device)
             super().test_input()
             del self.net
-            
+
     def test_input_bsize_1(self):
         for n in self.nets:
             self._logger.info(f"Testing network: {type(n)}")
-            self.net = n.cuda()
+            self.net = n.to(self.device)
             super().test_input_bsize_1()
             del self.net

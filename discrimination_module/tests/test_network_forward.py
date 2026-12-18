@@ -1,5 +1,10 @@
 import unittest
-import torch
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("einops")
+pytest.importorskip("pytorch_med_imaging")
+
 from rAIdiologist.config.network.cnn import get_ResNet3d, get_vgg16, get_vgg
 import torch.nn as nn
 from rAIdiologist.config.network.densenet3d import get_densenet3d_121, get_densenet3d

@@ -2,7 +2,7 @@
 name = "results-viewer"
 version = "0.1.0"
 description = "Streamlit UI for visualising rAIdiologist NPC screening results and self-attention maps"
-requires-python = ">=3.10"
+requires-python = ">=3.9"
 dependencies = [
     "streamlit",
     "simpleitk",
@@ -19,4 +19,3 @@ dependencies = [
 
 [tool.uv.scripts]
 viewer-trans   = "streamlit run results_viewer/results_viewer_rAI-trans.py"
-viewer-scdense = "streamlit run results_viewer/results_viewer_scdense.py"

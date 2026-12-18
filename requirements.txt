@@ -1,4 +1,23 @@
-pytorch-med-imaging
-imbalanced-learn >= 0.10.1
-torch >= 2.0.0
-transformers >= 4.30.0
+# Core PyPI dependencies for the NPC detection pipeline.
+# Note: pytorch-med-imaging is NOT hosted on PyPI. Install it from source before running
+# real-model inference or training:
+#   git clone https://github.com/alabamagan/pytorch_medical_imaging
+#   cd pytorch_medical_imaging && pip install cython && python setup.py build_ext --inplace && pip install --no-deps .
+torch>=2.0.0
+torchvision>=0.15.0
+torchio>=0.19.0,<0.20
+einops>=0.6.0
+SimpleITK>=2.2.0
+pydicom>=2.4.0
+mri-normalization-tools>=0.4.2
+numpy>=1.23.0
+scipy>=1.9.0
+scikit-learn>=1.1.0
+imbalanced-learn>=0.10.1
+pandas>=1.5.0
+Pillow>=9.0
+reportlab>=3.6
+click>=8.0.0
+PyYAML>=6.0
+tqdm>=4.64.0
+transformers>=4.30.0,<=4.42.0
