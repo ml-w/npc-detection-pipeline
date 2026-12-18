@@ -45,7 +45,7 @@ def check_image_metadata(img1: sitk.Image, img2: sitk.Image, tolerance=1e-3) -> 
 
 
 def rescale_intensity(image, lower=25, upper=99):
-    """Rescale the intensity of an image to map the 5th and 95th percentiles to 0 and 255."""
+    """Rescale the intensity of an image to map the lower and upper percentiles to 0 and 255."""
     lower, upper = np.percentile(image, [lower, upper])
     if lower == upper:
         raise ValueError("Min point and Max point are the same")
@@ -103,14 +103,14 @@ def get_final_prediction(prob: float, segment: sitk.Image = None, tolerance: flo
         +-------+---------------------------+------------------------------------------+
     """
     # Allow the option of not checking the segmentation
-    DL_THR  = 0.5
-    if segment:
+    DL_THR = 0.5
+    if segment is not None:
         # Volume threshold: 0.5 cm³ = 500 mm³
         VOL_THR = 500.0   # mm³
 
         label_statistics = sitk.LabelShapeStatisticsImageFilter()
-        if isinstance(segment, str):
-            segment = sitk.ReadImage(segment)
+        if isinstance(segment, (str, Path)):
+            segment = sitk.ReadImage(str(segment))
         label_statistics.Execute(segment > 0)
 
         volume_mm3 = 0.0
@@ -121,15 +121,15 @@ def get_final_prediction(prob: float, segment: sitk.Image = None, tolerance: flo
     else:
         small_volume = None
 
-    # Normal /  Undetermined (no seg but malignancy detected)
+    # Normal / Undetermined (small volume)
     if small_volume:
         res = 3 if prob < DL_THR else 4
-
-    # Large-volume path: check uncertainty band first
-    if abs(prob - DL_THR) < tolerance:
-        res = 4                                    # Undetermined (borderline)
     else:
-        res = 1 if prob >= DL_THR else 2           # NPC  /  Benign hyperplasia
+        # Large-volume (or unsegmented) path: check uncertainty band first
+        if abs(prob - DL_THR) < tolerance:
+            res = 4                                    # Undetermined (borderline)
+        else:
+            res = 1 if prob >= DL_THR else 2           # NPC / Benign hyperplasia
 
     if return_text:
         pred_meaning = {
@@ -141,15 +141,6 @@ def get_final_prediction(prob: float, segment: sitk.Image = None, tolerance: flo
         return pred_meaning[res]
 
     return res
-
-
-def rescale_intensity(image, lower=25, upper=99):
-    """Rescale the intensity of an image to map the 5th and 95th percentiles to 0 and 255."""
-    lower, upper = np.percentile(image, [lower, upper])
-    if lower == upper:
-        raise ValueError("Min point and Max point are the same")
-    rescaled_image = np.clip((image - lower) / (upper - lower) * 255, 0, 255)
-    return rescaled_image.astype(np.uint8)
 
 
 def annotate_image(
@@ -267,7 +258,7 @@ def create_display_image(img_path, attn_path=None, seg_path=None,
         img_path: Path to the source image
         attn_path: Optional path to attention map
         seg_path: Optional path to segmentation mask
-        window_range: Tuple of (lower, upper) percentilfes for window level
+        window_range: Tuple of (lower, upper) percentiles for window level
         attn_threshold: Tuple of (min, max) for attention map thresholding
         alpha: Opacity of overlays
         head_settings: Dict containing attention head selection settings
@@ -278,7 +269,9 @@ def create_display_image(img_path, attn_path=None, seg_path=None,
         overlayed: Final image with all overlays
         attn_map_target: Processed attention map (or None if no attention)
         img_sitk: SimpleITK image object
+        final_prediction_text: Diagnostic category text (or None)
     """
+    final_prediction_text = None
     # Handle attention map overlay
     if attn_path is not None:
         overlayed, attn_map_target, img_sitk, final_prediction_text = create_overlay_image(
@@ -296,7 +289,7 @@ def create_display_image(img_path, attn_path=None, seg_path=None,
             slice_offset=slice_offset
         )
     else:
-        logger.warning("No attension map found, this is not the intended use of this viewer.")
+        logger.warning("No attention map found, this is not the intended use of this viewer.")
         # Load and process base image only
         image = sitk.ReadImage(str(img_path))
         image = sitk.DICOMOrient(image, 'LPS')
@@ -452,8 +445,8 @@ def create_overlay_image(image_path: str,
     else:
         seg_img = None
 
-    # Get final prediction and annotates it
-    final_prediction_text = get_final_prediction(prob, seg_img, return_text=True)
+    # Get final prediction and annotate it
+    final_prediction_text = get_final_prediction(prob, seg_img, return_text=True) if prob is not None else None
     overlayed = annotate_image(overlayed, case_id, prob, final_prediction_text=final_prediction_text)
     logger.info(f"{final_prediction_text = }")
 

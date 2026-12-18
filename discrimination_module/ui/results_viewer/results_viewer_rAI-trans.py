@@ -117,99 +117,77 @@ class Configuration(pydantic.BaseModel):
         return filepath
 
 
-st.set_page_config(layout="wide")
-st.write("# NPC Screening Results View")
+st.set_page_config(page_title="NPC Screening Results Viewer", layout="wide")
+st.write("# NPC Screening Results Viewer")
 st.write(
     """
-    This is a small UI that is used to view the prediction results and the self attention the transformer is giving.
-    You should have the results prepared in the  
+    This UI visualizes rAIdiologist prediction results alongside transformer self-attention maps.
+    Prepare your NIfTI images, attention maps, and prediction table, then configure their paths below.
 
-    # Results Viewer (results_viewer_rAI-trans.py) Overview
+    ## Results Viewer Overview
 
-    This Streamlit application is an interactive tool for visualizing and analyzing rAIdiologist predictions and transformer self-attention mechanisms.
+    Interactive tool for reviewing rAIdiologist predictions, tumour contours, and transformer self-attention maps.
 
-    ## Main Features
+    ### Main Features
 
-    - **Image and Attention Map Visualization**: Displays medical images with overlaid transformer attention maps
-    - **Prediction Analysis**: Shows model prediction outputs compared to ground truth labels
+    - **Image and Attention Map Visualization**: Displays MRI slice grids with overlaid transformer attention maps
+    - **Prediction Analysis**: Shows model prediction outputs compared to ground-truth labels
     - **Filtering Options**: Filter cases by true positives (TP), true negatives (TN), false positives (FP), or false negatives (FN)
     - **Flexible Attention Visualization**:
-      - Select specific attention heads
-      - Use maximum or average view across heads
-      - Adjust window range and attention thresholds
-      - Control attention map transparency
-    """)
-with st.expander("📃 Technical Details"):
+      - Inspect a single attention head, or average/max across heads
+      - Adjust image window range and attention thresholds
+      - Control attention map opacity and segmentation contour width
+    """
+)
+with st.expander("Technical Details"):
     st.write(
         """
 
-        # 📃 Technical Details
+        ### Technical Details
 
-        - **Data Loading**: Loads image and attention map pairs from specified directories
-        - **Statistical Analysis**: Displays metrics like accuracy, sensitivity, and specificity
+        - **Data Loading**: Pairs NIfTI images, attention maps, and optional segmentation masks by case ID regex
+        - **Statistical Analysis**: Displays accuracy, sensitivity, specificity, and TP/TN/FP/FN counts
         - **Interactive Elements**:
-          - Intuitive UI controls for display settings
-          - Navigation buttons for browsing cases
-          - Histogram display of attention value distribution
-          - Image saving functionality
+          - Display controls for window range, attention threshold, opacity, reduction mode, contour, and slice offset
+          - Prev/Next case navigation and confusion-matrix filtering
+          - Normalized 0-255 attention intensity histogram with threshold markers
+          - Single-case and batch overlay export with `filtered_results.csv`
 
-        ## 📁 File Structure Example
+        #### File Structure Example
 
         ```
         project/
         ├── results_viewer_rAI-trans.py    # Main application file
         ├── data/
-        │   ├── images/                    # Original medical images
-        │   ├── attention_maps/            # Generated attention maps
-        │   └── predictions.csv            # Model prediction results
-        ├── output/
-        │   └── saved_visualizations/      # Saved overlay images
-        └── utils/
-            └── image_processing.py        # Helper functions for image manipulation
+        │   ├── images/                    # NIfTI MRI images (*image*.nii.gz)
+        │   ├── attention_maps/            # Attention maps (*pb_pred*.nii.gz / *heatmap*.nii.gz)
+        │   └── results.csv                # Model prediction results
+        └── saved_images/                  # Saved overlay images
         ```
 
-        ⚠️ Format of attention maps should be {ID}_pb_pred.nii.gz. The attention map can be in the same folder as the images
-        or a separate folder.
+        Note: Attention maps are matched by `{ID}` using the configured ID globber regex and can reside in the
+        same folder as the images or a separate directory.
 
-        ## 🖥️ Display Settings
+        #### Implemented Display Controls
 
-        | Category | Feature | Description |
-        |----------|---------|-------------|
-        | **Display Settings** | **Window Level Controls** | |
-        | | Window Width | Controls the contrast range |
-        | | Window Center | Controls the brightness midpoint |
-        | | **Attention Map Settings** | |
-        | | Opacity | Controls the transparency of the attention overlay |
-        | | Threshold | Sets minimum value for attention to be displayed |
-        | | Colormap | Changes the color scheme of the attention visualization |
-        | | Attention Head Selection | Choose which transformer attention head to display |
-        | | **Display Mode Options** | |
-        | | Raw Image | Shows only the original medical image |
-        | | Attention Only | Shows only the attention map |
-        | | Overlay | Combines both with adjustable parameters |
-        | **Visualizations** | **Attention Histogram** | |
-        | | X-axis | Attention intensity values |
-        | | Y-axis | Frequency/count of pixels at each intensity |
-        | | Vertical line | Current threshold setting |
-        | | **Performance Metrics Panel** | |
-        | | Confusion Matrix | Visualization of model prediction results |
-        | | ROC Curve | Shows model performance |
-        | | Precision-Recall Curve | Evaluates model precision |
-        | | **Comparison View** | |
-        | | Original Image | Shows unprocessed image |
-        | | Attention Map | Shows attention distribution |
-        | | Overlaid Result | Shows combined view |
-        
-        ## 📊 Prediction results format guide
-        
-        The prediction results should be a .csv or .xlsx file with the following columns:
-        1. Index: this needs to be the left-most column
-        2. Decision_0: this is the AI-prediction reduced to binary prediction
-        3. Prob_0: this is the original probability
-        4. Truth_0 (Optional): this is the reference standard used for evaluation
-        
+        | Control | Description |
+        |---|---|
+        | **Image window range** | Lower and upper intensity percentiles for MRI contrast windowing |
+        | **Attention map threshold** | 0-255 normalized intensity bounds for transparent-to-saturated JET overlay |
+        | **Attention map opacity** | Alpha blending factor for the attention overlay |
+        | **Attention reduction** | Reduce heads via `Mean`, `Max`, or inspect a `Single head` |
+        | **Contour alpha / width** | Opacity and stroke width of optional segmentation contours |
+        | **Slice offset** | Number of initial slices skipped before building the slice grid |
+
+        #### Prediction Results Format Guide
+
+        The prediction results should be a `.csv` or `.xlsx` file with the following columns:
+        1. Index: Case ID (leftmost column)
+        2. `Decision_0`: Binary AI prediction (0 / 1)
+        3. `Prob_0`: Sigmoid malignancy probability (or `OverallPrediction` from simple inference)
+        4. `Truth_0` (Optional): Ground-truth reference standard for TP/TN/FP/FN filtering
+
         """
-
     )
 
 # -- inistilize states
@@ -266,37 +244,72 @@ def _exception_hook(exctype, value, traceback):
 
 sys.excepthook = _exception_hook
 # -- Setup style
-# Load the CSS file
-def load_css(file_name):
-    with open(file_name) as f:
-        st.markdown(f'<style>{f.read()}</style>', unsafe_allow_html=True)
-load_css("./style.css")
+def load_css(file_name: Path):
+    if file_name.is_file():
+        st.markdown(f'<style>{file_name.read_text(encoding="utf-8")}</style>', unsafe_allow_html=True)
+
+
+load_css(Path(__file__).resolve().parent / "style.css")
 
 # -- Define some useful functions
 PROB_CLASS_NAME = 'Prob_0'
 
+
+@st.cache_data(show_spinner=False)
+def _list_nifti_files(dir_path: str) -> List[str]:
+    """Return sorted NIfTI file paths under ``dir_path``."""
+    return sorted(str(p) for p in Path(dir_path).rglob("*nii.gz"))
+
+
+def _match_files_by_id(
+    file_paths: List[str],
+    id_globber: str,
+    predicate: Optional[Callable[[Path], bool]] = None,
+) -> Tuple[Dict[str, Path], List[str]]:
+    """Map regex-matched IDs to paths and collect filenames that did not match ``id_globber``."""
+    matched: Dict[str, Path] = {}
+    unmatched: List[str] = []
+    pattern = re.compile(id_globber)
+    for raw in file_paths:
+        p = Path(raw)
+        if predicate is not None and not predicate(p):
+            continue
+        m = pattern.search(p.name)
+        if m is None:
+            unmatched.append(p.name)
+            continue
+        matched[m.group()] = p
+    return matched, unmatched
+
+
+@st.cache_data(show_spinner=False)
+def _load_prediction_table(csv_path: str, mtime_ns: int) -> pd.DataFrame:
+    """Load CSV/XLSX prediction table (keyed on mtime) and normalize standard columns."""
+    del mtime_ns
+    p = Path(csv_path)
+    if p.suffix.lower() in {".xlsx", ".xls"}:
+        df = pd.read_excel(p, index_col=0)
+    else:
+        df = pd.read_csv(p, index_col=0)
+    df.index = df.index.map(str)
+    df.rename({'Prob_Class_0': PROB_CLASS_NAME}, axis=1, inplace=True)
+    if all(col in df.columns for col in ['OverallPrediction', 'Truth_0']):
+        df[PROB_CLASS_NAME] = 1.0 / (1.0 + np.exp(-df['OverallPrediction'].astype(float)))
+        df['Decision_0'] = df[PROB_CLASS_NAME] > 0.5
+    return df
+
+
 @st.cache_data
 def load_image_attention_pairs(img_dir: Path, id_globber: str = r"\w+\d+"):
-    """Load and pair image files with their corresponding attention maps
-    Both files should be under img_dir and share the same ID pattern
-    Images have 'image' in filename, attention maps have 'pb_pred'"""
+    """Load and pair image files with their corresponding attention maps.
+    Both files should be under img_dir and share the same ID pattern.
+    Images have 'image' in filename, attention maps have 'pb_pred'."""
+    all_files = _list_nifti_files(str(img_dir))
+    image_files, _ = _match_files_by_id(all_files, id_globber, lambda p: 'image' in p.name.lower())
+    attn_files, _ = _match_files_by_id(all_files, id_globber, lambda p: 'pb_pred' in p.name.lower())
 
-    # Glob all nifti files
-    all_files = list(img_dir.rglob("*nii.gz"))
-
-    # Separate into images and attention maps
-    image_files = {re.search(id_globber, f.name).group(): f
-                   for f in all_files if 'image' in f.name.lower()}
-    attn_files = {re.search(id_globber, f.name).group(): f
-                  for f in all_files if 'pb_pred' in f.name.lower()}
-
-    # Find IDs that have both image and attention map
-    intersection = list(set(image_files.keys()) & set(attn_files.keys()))
-    intersection.sort()
-
-    # Create pairs dictionary
-    paired = {sid: (image_files[sid], attn_files[sid]) for sid in intersection}
-    return paired
+    intersection = sorted(set(image_files.keys()) & set(attn_files.keys()))
+    return {sid: (image_files[sid], attn_files[sid]) for sid in intersection}
 
 
 def save_batch_images(filtered_intersection, paired, seg_paired, output_dir,
@@ -330,7 +343,8 @@ def save_batch_images(filtered_intersection, paired, seg_paired, output_dir,
         try:
             # Get paths
             img_path, attn_path = paired[selected_pair]
-            seg_path = seg_paired.get(selected_pair, None)[1] if len(seg_paired) else None
+            seg_entry = seg_paired.get(selected_pair)
+            seg_path = seg_entry[1] if seg_entry is not None else None
 
             # If there are more than one prob incoming, take first
             prob = csv_data.loc[selected_pair][PROB_CLASS_NAME] if csv_data is not None else None
@@ -483,34 +497,40 @@ def build_configurations():
 
 if 'initialized' not in st.session_state:
     st.session_state['initialized'] = True
-    build_configurations()
-else:
-    build_configurations()
+build_configurations()
 
 # Target ID list
 with st.expander("Specify ID"):
     target_ids = st.text_input("CSV string", value="")
     if len(target_ids):
-        target_ids = list(set(target_ids.split(',')))
+        target_ids = [t.strip() for t in target_ids.split(',') if t.strip()]
 
 # Load the pairs
-image_dir = st.session_state.image_dir
+image_dir = Path(st.session_state.image_dir)
 id_globber = st.session_state.id_globber
 
 if image_dir.is_dir():
     # Load image files
-    all_files = list(image_dir.rglob("*nii.gz"))
+    all_files = _list_nifti_files(str(image_dir))
     logger.info(f"Found {len(all_files)} nifti files in image_dir")
-    image_files = {re.search(id_globber, f.name).group(): f
-                   for f in all_files if 'image' in f.stem.lower()}
+    image_files, unmatched_imgs = _match_files_by_id(all_files, id_globber, lambda p: 'image' in p.stem.lower())
+    if unmatched_imgs:
+        st.warning(f"Skipped {len(unmatched_imgs)} image file(s) not matching regex `{id_globber}`: "
+                   f"{', '.join(unmatched_imgs[:10])}")
     logger.info(f"Found {len(image_files)} unique keys: {'.'.join(image_files.keys())}")
 
     # Load attention maps if directory is configured
     attn_files = {}
     if st.session_state.attn_dir and Path(st.session_state.attn_dir).is_dir():
-        attn_files = {re.search(id_globber, f.name).group(): f
-                      for f in Path(st.session_state.attn_dir).rglob("*nii.gz")
-                      if re.search(r'(?i)(heatmap|pb_map|pb_pred)', f.name.lower())}
+        attn_candidates = _list_nifti_files(str(st.session_state.attn_dir))
+        attn_files, unmatched_attn = _match_files_by_id(
+            attn_candidates,
+            id_globber,
+            lambda p: bool(re.search(r'(?i)(heatmap|pb_map|pb_pred)', p.name.lower())),
+        )
+        if unmatched_attn:
+            st.warning(f"Skipped {len(unmatched_attn)} attention file(s) not matching regex `{id_globber}`: "
+                       f"{', '.join(unmatched_attn[:10])}")
         st.success(f"Successfully loaded {len(attn_files)} attention maps")
 
         # Check for images without attention maps
@@ -528,15 +548,14 @@ if image_dir.is_dir():
         # If no attention maps, just use images
         paired = {sid: (image_files[sid], None) for sid in image_files.keys()}
 
-    intersection = list(paired.keys())
-    intersection.sort()
+    intersection = sorted(paired.keys())
 
     # Filter by target_ids if specified
     if len(target_ids):
-        intersection = set(intersection) & set(target_ids)
-        if missing := set(target_ids) - set(intersection):
-            st.warning(f"IDs specified but the following are missing: {','.join(missing)}")
-        intersection = list(intersection)
+        intersection_set = set(intersection) & set(target_ids)
+        if missing := set(target_ids) - intersection_set:
+            st.warning(f"IDs specified but the following are missing: {','.join(sorted(missing))}")
+        intersection = sorted(intersection_set)
     st.session_state.require_setup = False
 else:
     st.error(f"Directory `{str(image_dir)}` does not exist!")
@@ -547,8 +566,11 @@ seg_dir = st.session_state.segmentation_dir
 seg_paired = {}
 if seg_dir != "" and Path(seg_dir).is_dir() and st.session_state.USE_SEGMENT:
     try:
-        seg_files = {re.search(id_globber, f.name).group(): f
-                     for f in Path(seg_dir).rglob("*nii.gz")}
+        seg_candidates = _list_nifti_files(str(seg_dir))
+        seg_files, unmatched_seg = _match_files_by_id(seg_candidates, id_globber)
+        if unmatched_seg:
+            st.warning(f"Skipped {len(unmatched_seg)} segmentation file(s) not matching regex `{id_globber}`: "
+                       f"{', '.join(unmatched_seg[:10])}")
 
         # Check for images without segmentations
         images_without_seg = set(image_files.keys()) - set(seg_files.keys())
@@ -558,49 +580,31 @@ if seg_dir != "" and Path(seg_dir).is_dir() and st.session_state.USE_SEGMENT:
 
         seg_paired = {sid: (image_files[sid], seg_files[sid])
                       for sid in set(image_files.keys()) & set(seg_files.keys())}
-        st.toast(f"Successfully loaded {len(seg_paired)} segmentation masks", duration='short')
+        st.toast(f"Successfully loaded {len(seg_paired)} segmentation masks")
     except Exception as e:
         st.warning(f"Failed to load segmentation masks: {e}")
         logger.exception(e)
 else:
-    if not Path(seg_dir).is_dir() and st.session_state.USE_SEGMENT:
+    if seg_dir != "" and not Path(seg_dir).is_dir() and st.session_state.USE_SEGMENT:
         st.warning(f"Segmentation directory `{str(seg_dir)}` does not exist!")
     else:
-        st.info("Segmentation is not loaded because its not specified")
+        st.info("Segmentation is not loaded because it is not specified")
 
 # Load the csv file
-csv_dir = st.session_state.csv_dir
+csv_dir = Path(st.session_state.csv_dir)
 if csv_dir.is_file():
-    csv_data = pd.read_csv(csv_dir, index_col=0)
-    csv_data.rename({'Prob_Class_0':PROB_CLASS_NAME}, axis=1, inplace=True)
-
-    # If the csv is from simple inference, it will have a different format, handling it here
-    # note that we require "Truth_0" column to be present. Otherwise, it's not meaningful to
-    # perform these transforms.
+    csv_data = _load_prediction_table(str(csv_dir), csv_dir.stat().st_mtime_ns).copy()
     logger.debug(f"{csv_data.columns}")
-    if all(col in csv_data.columns for col in ['OverallPrediction', 'Truth_0']):
-        logger.info(f"Detected results from simple_inference, transforming columns.")
-
-
-        def _sigmoid(val):
-            return 1 / (1 + np.exp(-val))
-
-        logger.info("Adding Prob_0")
-        csv_data[PROB_CLASS_NAME] = csv_data['OverallPrediction'].astype(float).apply(_sigmoid)
-
-        logger.info("Adding Decision_0")
-        csv_data['Decision_0'] = csv_data[PROB_CLASS_NAME] > 0.5
 
     if 'Decision_0' in csv_data.columns and 'Truth_0' in csv_data.columns:
         logger.info("Calculating confusion matrix categories")
-        # Do basic checking
         if set(csv_data['Decision_0'].unique().tolist()) - {0, 1, True, False}:
             logger.warning("The 'Decision_0' column contains values other than 0/1/True/False. This may cause issues with filtering and statistics.")
-            st.warning(f"The 'Decision_0' column contains values other than 0/1/True/False. This may cause issues with filtering and statistics."
+            st.warning(f"The 'Decision_0' column contains values other than 0/1/True/False. This may cause issues with filtering and statistics. "
                        f"{csv_data['Decision_0'].unique()}")
         if set(csv_data['Truth_0'].unique().tolist()) - {0, 1, True, False}:
             logger.warning("The 'Truth_0' column contains values other than 0/1/True/False. This may cause issues with filtering and statistics.")
-            st.warning(f"The 'Truth_0' column contains values other than 0/1/True/False. This may cause issues with filtering and statistics."
+            st.warning(f"The 'Truth_0' column contains values other than 0/1/True/False. This may cause issues with filtering and statistics. "
                        f"{csv_data['Truth_0'].unique()}")
 
         csv_data['Confusion_Matrix'] = 'Unknown'
@@ -610,9 +614,6 @@ if csv_dir.is_file():
         csv_data.loc[(csv_data['Decision_0'] == 0) & (csv_data['Truth_0'] == 0), 'Confusion_Matrix'] = 'TN'
         csv_data.loc[(csv_data['Decision_0'] == 1) & (csv_data['Truth_0'] == 0), 'Confusion_Matrix'] = 'FP'
         csv_data.loc[(csv_data['Decision_0'] == 0) & (csv_data['Truth_0'] == 1), 'Confusion_Matrix'] = 'FN'
-
-    st.dataframe(csv_data, key="display_data")
-
 else:
     st.error(f"File `{str(csv_dir)}` does not exist!")
     st.stop()
@@ -626,73 +627,68 @@ if 'selection_index' not in st.session_state:
 if 'filtered_intersection' not in st.session_state:
     st.session_state.filtered_intersection = intersection
 
-# Use the filtered list if the filtered_intersection is not empty
-filtered_intersection = st.session_state.filtered_intersection
-filtered_intersection.sort()
-selected_index = st.selectbox("Slice image pair", range(len(filtered_intersection)),
-                              format_func=lambda x: filtered_intersection[x],
-                              index=min(st.session_state.selection_index,
-                                        len(filtered_intersection) - 1) if filtered_intersection else 0)
 
-if not selected_index == st.session_state.selection_index:
-    st.session_state.selection_index = selected_index
-    st.rerun()
+@st.fragment
+def render_viewer_panel(intersection, paired, seg_paired, csv_data):
+    """Interactive viewer fragment: controls, image overlay, filtering, histogram, navigation, export."""
+    filtered_intersection = sorted(st.session_state.get('filtered_intersection', intersection))
+    if not filtered_intersection:
+        st.warning("No matching image pairs available.")
+        return
 
-# Use try-except to catch user input that doesn't exist
-try:
-    selected_pair = str(filtered_intersection[selected_index])
-    # st.write(paired[selected_pair])
-except:
-    st.write("The selected ID is not in the record.")
-    st.stop()
+    current_idx = min(st.session_state.selection_index, len(filtered_intersection) - 1)
+    selected_index = st.selectbox(
+        "Slice image pair",
+        range(len(filtered_intersection)),
+        format_func=lambda x: filtered_intersection[x],
+        index=current_idx,
+    )
 
-# If selected pair found
-if selected_pair:
+    if selected_index != st.session_state.selection_index:
+        st.session_state.selection_index = selected_index
+        st.rerun()
+
+    try:
+        selected_pair = str(filtered_intersection[selected_index])
+    except Exception:
+        st.write("The selected ID is not in the record.")
+        return
+
     with st.container(height=700):
         image_slot = st.empty()
 
     st.write("### Prediction Results")
-    st.write("The prediction results are shown below. The first column is the ID of the image, "
-             "and the second column is the raw prediction results (pre-sigmoid), the third column is the "
-             "prediction results after sigmoid. The fourth column is the ground-truth label.")
+    st.write("The prediction results are shown below (Case ID, prediction probability, binary decision, and optional truth label).")
     dataframe_slot = st.empty()
-    with st.expander("📊 Full Prediction Results"):
-        # Add filtering radio buttons for TP/TN/FP/FN
+    with st.expander("Full Prediction Results"):
         filter_option = st.radio(
             "Filter prediction results:",
             ["All", "True Positives (TP)", "True Negatives (TN)", "False Positives (FP)", "False Negatives (FN)"],
             key="filter_option"
         )
 
-        # Check if filter option has changed
         if 'previous_filter_option' not in st.session_state:
             st.session_state.previous_filter_option = filter_option
 
         filter_changed = st.session_state.previous_filter_option != filter_option
         if filter_changed:
-            # Reset selection index when filter changes
             st.session_state.selection_index = 0
             st.session_state.previous_filter_option = filter_option
 
-        # Create a filtered dataframe based on selection
         filtered_csv_data = csv_data.copy()
-        filtered_ids = intersection.copy()
 
-        # Calculate statistics for all categories
         if 'Decision_0' in csv_data.columns and 'Truth_0' in csv_data.columns:
             tp_count = len(csv_data[(csv_data['Decision_0'] == 1) & (csv_data['Truth_0'] == 1)])
             tn_count = len(csv_data[(csv_data['Decision_0'] == 0) & (csv_data['Truth_0'] == 0)])
             fp_count = len(csv_data[(csv_data['Decision_0'] == 1) & (csv_data['Truth_0'] == 0)])
             fn_count = len(csv_data[(csv_data['Decision_0'] == 0) & (csv_data['Truth_0'] == 1)])
 
-            # Calculate metrics
             total = tp_count + tn_count + fp_count + fn_count
             accuracy = (tp_count + tn_count) / total if total > 0 else 0
             sensitivity = tp_count / (tp_count + fn_count) if (tp_count + fn_count) > 0 else 0
             specificity = tn_count / (tn_count + fp_count) if (tn_count + fp_count) > 0 else 0
 
-            # Display metrics
-            st.write(f"### Statistics")
+            st.write("### Statistics")
             col1, col2, col3 = st.columns(3)
             with col1:
                 st.metric("True Positives (TP)", tp_count)
@@ -705,33 +701,22 @@ if selected_pair:
                 st.metric("Sensitivity", f"{sensitivity:.2%}")
                 st.metric("Specificity", f"{specificity:.2%}")
 
-        # Apply filtering based on selection
         if filter_option != "All":
-            # Let's determine TP/TN/FP/FN based on prediction and ground truth
-            # Assuming the format is: raw prediction, probability, decision (0/1), ground truth (0/1)
             if 'Decision_0' in csv_data.columns and 'Truth_0' in csv_data.columns:
                 if filter_option == "True Positives (TP)":
-                    # Both prediction and truth are positive (1)
                     filtered_csv_data = csv_data[(csv_data['Decision_0'] == 1) & (csv_data['Truth_0'] == 1)]
                 elif filter_option == "True Negatives (TN)":
-                    # Both prediction and truth are negative (0)
                     filtered_csv_data = csv_data[(csv_data['Decision_0'] == 0) & (csv_data['Truth_0'] == 0)]
                 elif filter_option == "False Positives (FP)":
-                    # Prediction is positive (1) but truth is negative (0)
                     filtered_csv_data = csv_data[(csv_data['Decision_0'] == 1) & (csv_data['Truth_0'] == 0)]
                 elif filter_option == "False Negatives (FN)":
-                    # Prediction is negative (0) but truth is positive (1)
                     filtered_csv_data = csv_data[(csv_data['Decision_0'] == 0) & (csv_data['Truth_0'] == 1)]
 
-                # Update the intersection list to only include IDs from the filtered dataframe
-                filtered_ids = [id for id in intersection if id in filtered_csv_data.index]
-
-                # Update the selection options if we're filtering
+                filtered_ids = [cid for cid in intersection if cid in filtered_csv_data.index]
                 if filtered_ids:
-                    # Store filtered IDs in session state for access by selectbox
                     st.session_state.filtered_intersection = filtered_ids
                     if filter_changed:
-                        st.rerun()  # Rerun to update the UI with the new filter
+                        st.rerun()
                 else:
                     st.warning(f"No cases found for the selected filter: {filter_option}")
                     st.session_state.filtered_intersection = intersection
@@ -739,22 +724,17 @@ if selected_pair:
                 st.warning("CSV data does not contain the required columns (Decision_0, Truth_0) for filtering")
                 st.session_state.filtered_intersection = intersection
         else:
-            # If "All" is selected, use the original intersection
             st.session_state.filtered_intersection = intersection
             if filter_changed:
-                st.rerun()  # Rerun to update the UI when switching back to "All"
+                st.rerun()
 
-        # Show current filter status
         st.write(f"### Showing {len(filtered_csv_data)} cases for filter: {filter_option}")
+        st.dataframe(filtered_csv_data, use_container_width=True)
 
-        # Display the dataframe (either filtered or all)
-        st.dataframe(filtered_csv_data)
-
-    with st.expander("⚙️ Display settings"):
+    with st.expander("Display settings"):
         st.write("### Image window-level and attention map settings")
         col1, spacer, col2 = st.columns([1, 0.1, 1])
         with col1:
-            # Slider to control the window range of the image
             lower, upper = st.slider(
                 'Image window range',
                 min_value=0,
@@ -763,7 +743,6 @@ if selected_pair:
             )
             st.session_state['image_window_range'] = (lower, upper)
 
-            # Slider to control the threshold for the attention map
             attn_min, attn_max = st.slider(
                 'Attention map threshold',
                 min_value=Configuration.ATTN_MIN_VALUE,
@@ -772,7 +751,6 @@ if selected_pair:
             )
             st.session_state['attn_threshold'] = (attn_min, attn_max)
 
-            # Slider to control the opacity of the attention map
             alpha = st.slider(
                 'Attention map opacity',
                 min_value=0.0,
@@ -789,54 +767,65 @@ if selected_pair:
             )
             st.session_state['contour_alpha'] = contour_alpha
 
-            contour_width = st.number_input('Contour Width', min_value=1, max_value=5, step=1)
+            contour_width = int(st.number_input(
+                'Contour Width',
+                min_value=1,
+                max_value=5,
+                step=1,
+                value=int(st.session_state.get('contour_width', Configuration.DEFAULT_CONTOUR_WIDTH)),
+            ))
+            st.session_state['contour_width'] = contour_width
 
-            slice_offset = st.number_input(
+            slice_offset = int(st.number_input(
                 'Slice Offset',
                 min_value=0,
                 step=1,
-                value=st.session_state.get('slice_offset', Configuration.DEFAULT_SLICE_OFFSET),
+                value=int(st.session_state.get('slice_offset', Configuration.DEFAULT_SLICE_OFFSET)),
                 help="Number of slices to skip from the start of the volume before building the grid display"
-            )
+            ))
             st.session_state['slice_offset'] = slice_offset
 
         with col2:
             st.write("### Attention Head Selection")
-            # Add controls for attention head selection
-            head_col1, head_col2 = st.columns([1, 1])
-            with head_col1:
-                use_max = st.checkbox("Use Max", value=False)
-            with head_col1:
-                use_avg = st.checkbox("Use Avg", value=False)
-            with head_col1:
-                head_idx = st.number_input(
-                    'Select head',
-                    min_value=0,
-                    max_value=st.session_state.get('num_heads', 20),
-                    value=0,
-                    step=1,
-                    disabled=(use_max or use_avg)
-                )
+            attn_reduction = st.radio(
+                "Attention reduction",
+                ["Mean", "Max", "Single head"],
+                horizontal=True,
+                key="attn_reduction",
+            )
+            head_idx = int(st.number_input(
+                'Select head',
+                min_value=0,
+                max_value=max(0, int(st.session_state.get('num_heads', 20)) - 1),
+                value=0,
+                step=1,
+                disabled=(attn_reduction != "Single head")
+            ))
+            head_settings = {
+                'use_max': attn_reduction == "Max",
+                'use_avg': attn_reduction == "Mean",
+                'head_idx': head_idx,
+            }
 
-    with st.spinner("Loading...") as spinner:
+    overlayed = None
+    attn_map_target = None
+    image_display_error = False
+    with st.spinner("Loading..."):
         img_path, attn_path = paired[selected_pair]
-        seg_path = seg_paired.get(selected_pair, None) if len(seg_paired) else None
+        seg_entry = seg_paired.get(selected_pair)
+        seg_path = seg_entry[1] if seg_entry is not None else None
         if seg_path is not None:
-            seg_path = seg_path[1]
             logger.debug(f"Loading segmentation: {seg_path}")
 
-        # If there are more than one prob incoming, take first
-        prob = csv_data.loc[selected_pair][PROB_CLASS_NAME]
+        prob = csv_data.loc[selected_pair][PROB_CLASS_NAME] if selected_pair in csv_data.index else None
         try:
-            if len(prob) > 1:
+            if prob is not None and len(prob) > 1:
                 logger.warning(f"There are more than one row for this ID: {prob}")
-                prob = prob[0]
-        except:
+                prob = prob.iloc[0] if hasattr(prob, "iloc") else prob[0]
+        except Exception:
             pass
 
         try:
-            # Create the image using the new function
-            IMAGE_DISPLAY_ERROR = False
             overlayed, attn_map_target, img_sitk, _ = create_display_image(
                 img_path=img_path,
                 attn_path=attn_path,
@@ -846,66 +835,58 @@ if selected_pair:
                 alpha=alpha,
                 contour_alpha=contour_alpha,
                 contour_width=contour_width,
-                head_settings={'use_max': use_max, 'use_avg': use_avg, 'head_idx': head_idx},
+                head_settings=head_settings,
                 case_id=selected_pair,
                 prob=prob,
                 slice_offset=st.session_state.get('slice_offset', 0)
             )
-
-            # Show the image
-            image_slot.image(overlayed, width='stretch')
+            image_slot.image(overlayed, use_container_width=True)
         except Exception as e:
             st.error(f"Cannot process this case. Original error: {e}")
             logger.exception(e)
-            IMAGE_DISPLAY_ERROR=True
+            image_display_error = True
 
-    if IMAGE_DISPLAY_ERROR:
-        st.stop() # need to put stop here to prevent spinner keeps spinning. 
+    if image_display_error:
+        return
 
-    # Load the result data and display them
     if selected_pair in filtered_csv_data.index:
         logger.debug(f"Selected pair: {selected_pair}")
-        dataframe_slot.dataframe(filtered_csv_data.loc[selected_pair].to_frame().T)
+        row = filtered_csv_data.loc[selected_pair]
+        dataframe_slot.dataframe(row.to_frame().T if isinstance(row, pd.Series) else row, use_container_width=True)
     else:
         st.warning(f"Selected ID {selected_pair} is not found in the filtered dataset.")
         dataframe_slot.dataframe(pd.DataFrame())
 
-    # Add histogram plot of attention map with threshold lines only if attention map is available
     if attn_map_target is not None:
-        with st.expander("📊 Plots"):
-            attn_values = attn_map_target.flatten()
+        with st.expander("Attention Histogram"):
+            raw_vals = attn_map_target.astype(np.float32).flatten()
+            vmin, vmax = float(raw_vals.min()), float(raw_vals.max())
+            norm_vals = ((raw_vals - vmin) / (vmax - vmin) * 255.0) if vmax > vmin else np.zeros_like(raw_vals)
 
-            # Filter out extreme values for better visualization
             lower_percentile = Configuration.HIST_LOWER_PERCENTILE
             upper_percentile = Configuration.HIST_UPPER_PERCENTILE
-            p1 = np.percentile(attn_values, lower_percentile)
-            p2 = np.percentile(attn_values, upper_percentile)
-            filtered_values = attn_values[(attn_values >= p1) & (attn_values <= p2)]
+            p1 = np.percentile(norm_vals, lower_percentile)
+            p2 = np.percentile(norm_vals, upper_percentile)
+            filtered_values = norm_vals[(norm_vals >= p1) & (norm_vals <= p2)]
 
-            # Create histogram using plotly
             fig = go.Figure()
             fig.add_trace(go.Histogram(
-                x=attn_values.flatten(),
-                xbins=dict(start=max(2, attn_min - 40), end=min(255, attn_max + 40), size=1),
+                x=filtered_values,
+                xbins=dict(start=0, end=255, size=2),
                 histnorm='probability density',
                 name='Distribution'
             ))
 
-            # Add vertical lines for threshold values if applicable
             if attn_min < attn_max:
-                # Convert threshold from 0-255 scale to actual data range
-                actual_min = attn_min
-                actual_max = attn_max
-
                 fig.add_vline(
-                    x=actual_min,
+                    x=attn_min,
                     line_dash="dash",
                     line_color="red",
                     annotation_text=f"Min ({attn_min})",
                     annotation_position="top right"
                 )
                 fig.add_vline(
-                    x=actual_max,
+                    x=attn_max,
                     line_dash="dash",
                     line_color="green",
                     annotation_text=f"Max ({attn_max})",
@@ -914,62 +895,47 @@ if selected_pair:
 
             fig.update_layout(
                 title=f'Attention Map Distribution ({int(lower_percentile)}-{int(upper_percentile)}th percentile)',
-                xaxis_title='Attention Value',
+                xaxis_title='Normalized Attention Value (0-255)',
                 yaxis_title='Density',
-                xaxis_range=[max(2, attn_min - 40), min(255, attn_max + 40)],
+                xaxis_range=[0, 255],
                 showlegend=False
             )
 
-            st.plotly_chart(fig)
+            st.plotly_chart(fig, use_container_width=True)
 
-    # Previous button
     col1, col2, col3 = st.columns([1, 1, 3])
     with col1:
-        if st.button('⬅️ Previous', width='stretch'):
-            current_index = selected_index
-            previous_index = (current_index - 1) % len(filtered_intersection)
+        if st.button('Previous', use_container_width=True):
+            previous_index = (selected_index - 1) % len(filtered_intersection)
             st.session_state.selection_index = previous_index
-            # No need to rerun becasue the frames update automatically
+            st.rerun()
 
-    # Next button
     with col2:
-        if st.button('Next ➡️', width='stretch'):
-            current_index = selected_index
-            next_index = (current_index + 1) % len(filtered_intersection) if filtered_intersection else 0
+        if st.button('Next', use_container_width=True):
+            next_index = (selected_index + 1) % len(filtered_intersection)
             st.session_state.selection_index = next_index
-            # No need to rerun becasue the frames update automatically
+            st.rerun()
 
     with col3:
-        with st.expander("💾 Save Images"):
-            output_dir = st.session_state['output_dir'] 
-            output_dir = Path(output_dir)
+        with st.expander("Save Images"):
+            output_dir = Path(st.session_state['output_dir'])
 
             save_col1, save_col2 = st.columns([1, 1])
             with save_col1:
-                if st.button('Save Current Image', width='stretch'):
-                    st.write("Saving...")
+                if st.button('Save Current Image', use_container_width=True):
                     try:
                         output_dir.mkdir(parents=True, exist_ok=True)
-
-                        # Get the image and attention map paths
-                        img_path, attn_path = paired[selected_pair]
-
-                        # Save the images to temp directory
+                        img_path, _ = paired[selected_pair]
                         image_name = Path(img_path).stem
                         output_path = output_dir / f"{image_name}_processed.png"
-
-                        # Save the image
                         cv2.imwrite(str(output_path), cv2.cvtColor(overlayed, cv2.COLOR_BGR2RGB))
-
                         st.success(f"Images saved successfully to:\n{output_path}")
                     except Exception as e:
                         st.error(f"Failed to save images: {e}")
 
             with save_col2:
-                if st.button('Save All Filtered Images', width='stretch'):
-                    # Create a directory selector
-                    if output_dir:
-                        st.write("Saving all filtered images...")
+                if st.button('Save All Filtered Images', use_container_width=True):
+                    if str(output_dir):
                         try:
                             saved_paths, final_predictions = save_batch_images(
                                 filtered_intersection=filtered_intersection,
@@ -981,17 +947,15 @@ if selected_pair:
                                 alpha=alpha,
                                 contour_alpha=contour_alpha,
                                 contour_width=contour_width,
-                                head_settings={'use_max': use_max, 'use_avg': use_avg, 'head_idx': head_idx},
+                                head_settings=head_settings,
                                 csv_data=filtered_csv_data,
                                 slice_offset=st.session_state.get('slice_offset', 0)
                             )
 
-                            # Add the final outcome decision into the dataframe
                             _df = filtered_csv_data.copy()
                             _s = pd.Series(final_predictions, name='Final Predictions')
                             _df = _df.join(_s)
 
-                            # Save the dataframe
                             csv_output_path = output_dir / "filtered_results.csv"
                             _df.to_csv(csv_output_path)
 
@@ -999,7 +963,9 @@ if selected_pair:
                         except Exception as e:
                             st.error(f"Failed to save batch images: {e}")
                     else:
-                        st.error(f"Specify the output directory")
-                        st.stop()
-                st.write("Note that this will also save the filtered reuslts to 'filtered_results.csv'")
+                        st.error("Specify the output directory")
+                st.write("Note that this will also save the filtered results to 'filtered_results.csv'")
+
+
+render_viewer_panel(intersection, paired, seg_paired, csv_data)
 

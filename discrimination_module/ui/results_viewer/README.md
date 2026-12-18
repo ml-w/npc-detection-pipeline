@@ -4,19 +4,19 @@
 [![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.x-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io)
 
-Interactive Streamlit UI for reviewing rAIdiologist NPC screening predictions alongside transformer self-attention heatmaps and dense-net activation maps.
+Interactive Streamlit UI for reviewing rAIdiologist NPC screening predictions alongside transformer self-attention heatmaps.
 
 ---
 
 ## Features
 
-- **Attention overlay** - overlay transformer attention maps on the MRI slice grid with adjustable opacity, threshold, and colormap
-- **Head selection** - inspect individual attention heads or take the max / average across all heads
+- **Attention overlay** - overlay transformer attention maps on the MRI slice grid with adjustable opacity and threshold
+- **Head selection** - inspect a single attention head, or take the mean / max across all heads
 - **Segmentation contour** - optionally overlay the segmentation mask as a contour
 - **TP / TN / FP / FN filtering** - filter the case list to a confusion-matrix category with live statistics
-- **Attention histogram** - plotly histogram of attention values with adjustable threshold markers
+- **Attention histogram** - plotly histogram of normalized (0-255) attention values with threshold markers
 - **Batch export** - save overlaid images for every filtered case plus a `filtered_results.csv`
-- **Saving configuration** - save the configuration as a .json file and automatically load them
+- **Saving configuration** - save the configuration as a `.json` file and automatically load saved states
 ---
 
 ## Quick start
@@ -42,15 +42,7 @@ That's it. `uv sync` creates an isolated `.venv` automatically — no manual act
 
 | Command | Script | Model type |
 |---|---|---|
-| `uv run viewer-trans` | `results_viewer_rAI-trans.py` |
-
-
-
-
-
-
-
-rAIdiologist (ViT / transformer) |
+| `uv run viewer-trans` | `results_viewer_rAI-trans.py` | rAIdiologist (ViT / transformer) |
 
 
 ---
