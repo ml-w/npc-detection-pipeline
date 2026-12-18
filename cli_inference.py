@@ -1597,15 +1597,28 @@ def pacs_pull(
                 with tempfile.TemporaryDirectory(prefix="npc_pacs_export_") as tmp_export:
                     export_dir = Path(export_dcm) if export_dcm is not None else Path(tmp_export)
                     export_dir.mkdir(parents=True, exist_ok=True)
-                    exported_files = dicom_export.export_screening_artifacts(
+                    pdf_bytes: Optional[bytes] = None
+                    if include_pdf:
+                        from utils.report_gen import generate_report
+
+                        tmp_pdf = Path(tmp_export) / "report.pdf"
+                        generate_report(res, str(tmp_pdf))
+                        pdf_bytes = tmp_pdf.read_bytes()
+                    exported_map = dicom_export.export_result_to_dicom_dir(
                         res,
-                        source_dicom_dir=pull_res.dicom_dir,
-                        output_dir=export_dir,
-                        series_prefix=prof.push_series_prefix,
+                        pull_res.dicom_dir,
+                        export_dir,
+                        pdf_bytes=pdf_bytes,
+                        include_pdf=include_pdf,
                         include_sc=include_sc,
                         include_seg=include_seg,
-                        include_pdf=include_pdf,
+                        series_prefix=prof.push_series_prefix,
                     )
+                    exported_files = [
+                        Path(p)
+                        for cat in ("pdf", "sc", "seg")
+                        for p in exported_map.get(cat, [])
+                    ]
                     if export_dcm is not None:
                         payload["exported_files"] = [str(p) for p in exported_files]
                     if push:

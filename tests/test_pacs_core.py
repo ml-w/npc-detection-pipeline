@@ -998,3 +998,80 @@ class TestPacsCli:
         )
         assert res_locked.exit_code != 0
         assert "allow_push=False" in res_locked.output
+
+    def test_pacs_example_yaml_loads_cleanly_without_unknown_key_warnings(self, caplog):
+        from pacs.config import load_pacs_profiles
+
+        example_path = Path(__file__).resolve().parent.parent / "pacs.example.yaml"
+        assert example_path.is_file()
+        with caplog.at_level("WARNING", logger="npc_pipeline.pacs.config"):
+            profiles = load_pacs_profiles(example_path, include_mock=False)
+        assert not caplog.records
+        assert set(profiles.keys()) == {"orthanc_research", "hospital_dimse", "dicomweb_cloud"}
+        orth = profiles["orthanc_research"]
+        assert orth.protocol == "hybrid"
+        assert orth.host == "pacs.example.org"
+        assert orth.dimse_port == 4242
+        assert orth.ae_title == "ORTHANC"
+        assert orth.calling_ae_title == "NPC_PIPELINE"
+        assert orth.http_url == "https://pacs.example.org:8042"
+        assert orth.allow_push is False
+
+    def test_pacs_pull_screen_export_and_push_end_to_end(self, tmp_path, monkeypatch):
+        pytest.importorskip("pydicom")
+        import numpy as np
+        import SimpleITK as sitk
+        from click.testing import CliRunner
+        import cli_inference
+        import inference_api
+
+        runner = CliRunner()
+        res_s = runner.invoke(cli_inference.cli, ["pacs", "search", "--profile", "mock", "--json"])
+        study_uid = json.loads(res_s.output)[0]["study_instance_uid"]
+
+        vol = np.linspace(0, 500, 16 * 16 * 4, dtype=np.float32).reshape(16, 16, 4)
+        attn = np.full((2, 16, 16, 4), 400, dtype=np.int16)
+        seg = np.zeros((16, 16, 4), dtype=np.uint8)
+        seg[4:12, 4:12, 1:3] = 1
+        seg_img = sitk.GetImageFromArray(np.transpose(seg, (2, 1, 0)))
+
+        fake_res = inference_api.InferenceResult(
+            case_id="NPC0001",
+            score=0.91,
+            decision=True,
+            device="cpu",
+            input_kind="dicom",
+            normalized=True,
+            raw_outputs=[2.1, 0.8, 1.9],
+            elapsed_s=0.1,
+            input_hash="abcd1234",
+            dual_crop=False,
+            volume=vol,
+            attention=attn,
+            segmentation=seg,
+            segmentation_image=seg_img,
+        )
+        monkeypatch.setattr(inference_api, "run_inference", lambda *a, **k: fake_res)
+        export_dir = tmp_path / "exported_dcm"
+        res_push = runner.invoke(
+            cli_inference.cli,
+            [
+                "pacs",
+                "pull",
+                study_uid,
+                "--profile",
+                "mock",
+                "--screen",
+                "--export-dcm",
+                str(export_dir),
+                "--push",
+                "--push-sc",
+                "--push-seg",
+                "--json",
+            ],
+        )
+        assert res_push.exit_code == 0, res_push.output
+        payload = json.loads(res_push.output)
+        assert len(payload["exported_files"]) >= 2
+        assert payload["push"]["ok"] is True
+        assert payload["push"]["pushed_count"] == len(payload["exported_files"])

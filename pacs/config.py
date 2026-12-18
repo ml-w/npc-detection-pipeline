@@ -108,11 +108,57 @@ def default_config_paths() -> list[Path]:
     return paths
 
 
+def _normalize_profile_mapping(data: dict[str, Any]) -> dict[str, Any]:
+    """Accept both flat PacsProfile keys and nested dimse/http/auth sections from pacs.example.yaml."""
+    flat: dict[str, Any] = {}
+    dimse = data.get("dimse")
+    if isinstance(dimse, dict):
+        if dimse.get("host") is not None:
+            flat["host"] = dimse["host"]
+        if dimse.get("port") is not None:
+            flat["dimse_port"] = dimse["port"]
+        if dimse.get("remote_ae_title") is not None:
+            flat["ae_title"] = dimse["remote_ae_title"]
+        if dimse.get("tls_ca_cert") is not None:
+            flat["ca_bundle"] = dimse["tls_ca_cert"]
+    http = data.get("http")
+    if isinstance(http, dict):
+        if http.get("base_url") is not None:
+            flat["http_url"] = http["base_url"]
+        if http.get("dicomweb_root") is not None:
+            flat["dicomweb_prefix"] = http["dicomweb_root"]
+        if http.get("verify_tls") is not None:
+            flat["verify_tls"] = http["verify_tls"]
+        if http.get("timeout_s") is not None:
+            flat["timeout_s"] = http["timeout_s"]
+    auth = data.get("auth")
+    if isinstance(auth, dict):
+        for k in ("username", "password", "bearer_token"):
+            if auth.get(k) is not None:
+                flat[k] = auth[k]
+
+    aliases = {
+        "local_ae_title": "calling_ae_title",
+        "local_scp_port": "scp_port",
+        "series_prefix": "push_series_prefix",
+    }
+    ignored_meta = {"dimse", "http", "auth", "description", "ephemeral_pull_dir", "redact_phi_logs"}
+    for k, v in data.items():
+        if k in ignored_meta:
+            continue
+        target_key = aliases.get(k, k)
+        if target_key == "protocol" and isinstance(v, str) and v.strip().lower() == "orthanc":
+            v = "orthanc_rest"
+        flat[target_key] = v
+    return flat
+
+
 def _build_profile_from_mapping(name: str, data: dict[str, Any]) -> PacsProfile:
+    normalized = _normalize_profile_mapping(data)
     valid_fields = {f.name for f in fields(PacsProfile)} - {"name"}
     kwargs: dict[str, Any] = {}
     unknown: list[str] = []
-    for k, v in data.items():
+    for k, v in normalized.items():
         if k in valid_fields:
             if v is not None:
                 kwargs[k] = v
