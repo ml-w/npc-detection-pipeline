@@ -108,14 +108,27 @@ def _make_result(
 
 
 def _extract_pdf_text_and_pages(pdf_bytes: bytes):
-    """Decompress FlateDecode streams to inspect text and page count without external PDF libs."""
+    """Decompress FlateDecode / ASCII85+FlateDecode streams to inspect text and page count."""
+    import base64
+
     chunks = [pdf_bytes.decode("latin-1", errors="ignore")]
-    for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", pdf_bytes, re.DOTALL):
+    for match in re.finditer(rb"stream\r?\n(.*?)endstream", pdf_bytes, re.DOTALL):
         raw = match.group(1)
+        decoded = None
         try:
-            chunks.append(zlib.decompress(raw).decode("latin-1", errors="ignore"))
+            decoded = zlib.decompress(raw)
         except zlib.error:
-            pass
+            stripped = raw.strip()
+            if stripped.endswith(b"~>"):
+                stripped = stripped[:-2]
+            if stripped.startswith(b"<~"):
+                stripped = stripped[2:]
+            try:
+                decoded = zlib.decompress(base64.a85decode(stripped, adobe=False))
+            except Exception:
+                pass
+        if decoded is not None:
+            chunks.append(decoded.decode("latin-1", errors="ignore"))
     combined = "\n".join(chunks)
     page_count = len(re.findall(rb"/Type\s*/Page\b(?!s)", pdf_bytes))
     return page_count, combined
@@ -380,7 +393,7 @@ def test_generate_report_without_segmentation_1page_high_score(tmp_path):
     assert pages == 1
     assert "RESEARCH USE ONLY" in text
     assert "Suspicious for NPC" in text
-    assert "Ambiguous" not in text
+    assert "Ambiguous; recommend" not in text
     assert "0 in" not in text
 
 

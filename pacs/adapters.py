@@ -929,9 +929,9 @@ class DimseAdapter(PacsAdapter):
         ds.AccessionNumber = accession_number or ""
         ds.StudyDate = study_date or ""
         ds.StudyDescription = ""
-        ds.ModalitiesInStudy = modality or ""
+        if modality:
+            ds.ModalitiesInStudy = modality
         ds.StudyInstanceUID = ""
-        ds.NumberOfStudyRelatedSeries = ""
 
         ae = pn["AE"](ae_title=self.profile.calling_ae_title)
         ae.acse_timeout = self.profile.timeout_s
@@ -946,11 +946,13 @@ class DimseAdapter(PacsAdapter):
             )
 
         out: list[StudySummary] = []
+        stopped_early = False
         try:
             for status, ident in assoc.send_c_find(ds, pn["StudyRootFind"]):
                 if status is None:
                     raise PacsConnectionError("DIMSE C-FIND timed out or lost connection")
-                if status.Status in (0xFF00, 0xFF01) and ident is not None:
+                status_code = getattr(status, "Status", None)
+                if status_code in (0xFF00, 0xFF01) and ident is not None:
                     uid = str(getattr(ident, "StudyInstanceUID", "") or "").strip()
                     if not uid:
                         continue
@@ -976,9 +978,13 @@ class DimseAdapter(PacsAdapter):
                         )
                     )
                     if len(out) >= limit:
+                        stopped_early = True
                         break
         finally:
-            assoc.release()
+            if stopped_early:
+                assoc.abort()
+            else:
+                assoc.release()
         return out
 
     def find_series(self, study_instance_uid: str) -> list[SeriesSummary]:
@@ -1012,7 +1018,8 @@ class DimseAdapter(PacsAdapter):
             for status, ident in assoc.send_c_find(ds, pn["StudyRootFind"]):
                 if status is None:
                     raise PacsConnectionError("DIMSE C-FIND series timed out")
-                if status.Status in (0xFF00, 0xFF01) and ident is not None:
+                status_code = getattr(status, "Status", None)
+                if status_code in (0xFF00, 0xFF01) and ident is not None:
                     suid = str(getattr(ident, "SeriesInstanceUID", "") or "").strip()
                     if not suid:
                         continue

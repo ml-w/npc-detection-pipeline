@@ -55,9 +55,11 @@ The Streamlit self-attention viewer uses a self-contained HTML5 Canvas2D compone
 ```bash
 cd ui
 python3 -m venv venv && source venv/bin/activate
-pip install -r requirements.txt            # base install
+pip install -r requirements.txt            # base UI + PDF report + PACS (pydicom, pynetdicom, requests, reportlab)
 # real inference additionally: pip install -r requirements-real.txt  (adds the real-inference dependencies; + build pytorch_med_imaging, see file)
 ```
+
+Or install from the repository root with optional extras: `pip install -e ".[ui,pacs,report]"` (add `highdicom` via `.[ui,pacs-full,report]` for `highdicom`-backed DICOM-SEG encoding; pure-`pydicom` DICOM-SEG fallback works without it).
 
 ## Run
 

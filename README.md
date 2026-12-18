@@ -197,6 +197,21 @@ Three interactive front-ends cover clinical screening, quick scoring, and offlin
 
 The pipeline supports pulling MRI studies from a PACS (Orthanc, hospital DIMSE, or DICOMweb), running NPC screening locally, and optionally writing back research results as DICOM artifacts.
 
+### PACS Dependencies
+
+Install PACS networking and clinical PDF reporting dependencies with:
+
+```bash
+# Core PACS support: pydicom, pynetdicom (DIMSE C-ECHO/C-FIND/C-GET/C-MOVE/C-STORE), requests (DICOMweb/REST)
+pip install -e ".[pacs,report]"
+
+# Optional: add highdicom for highdicom-backed DICOM-SEG encoding (pure-pydicom fallback is built in)
+pip install -e ".[pacs-full,report]"
+
+# Full interactive UI + PACS + PDF stack
+pip install -e ".[ui,pacs,report]"
+```
+
 ### Configuration
 
 Copy [`pacs.example.yaml`](pacs.example.yaml) to `~/.config/npc-pipeline/pacs.yaml` (or a git-ignored `pacs.local.yaml`) and supply credentials via environment variables (`env:NPC_PACS_USERNAME`, `env:NPC_PACS_PASSWORD`, `env:NPC_PACS_TOKEN`) or `NPC_PACS_*` overrides (`NPC_PACS_PROFILE`, `NPC_PACS_HOST`, `NPC_PACS_PORT`, `NPC_PACS_AE_TITLE`, `NPC_PACS_ALLOW_PUSH`). Never commit real PACS hostnames, IPs, or credentials.
@@ -207,11 +222,11 @@ Copy [`pacs.example.yaml`](pacs.example.yaml) to `~/.config/npc-pipeline/pacs.ya
 # Verify connectivity to the configured PACS profile
 npc-screen pacs echo
 
-# Search studies/series by PatientID, StudyDate, or Modality
+# Search studies/series by PatientID, StudyDate, or Modality (omit --modality or pass "" on large Orthanc DBs)
 npc-screen pacs search --patient-id 123456 --modality MR
 
 # Pull a study/series into an ephemeral directory and run screening
-npc-screen pacs pull --study-uid 1.2.840... --checkpoint models_weights/rAIdiologist_B01.pt
+npc-screen pacs pull 1.2.840... --screen --checkpoint models_weights/rAIdiologist_B01.pt
 
 # Start a local C-STORE SCP listener for auto-routing studies
 npc-screen pacs listen --port 11112 --checkpoint models_weights/rAIdiologist_B01.pt
@@ -277,8 +292,8 @@ A multi-stage lowercase [`Dockerfile`](Dockerfile) is provided with three build 
 
 | Target | Base image | Extras | Default entrypoint / command |
 |---|---|---|---|
-| `runtime-cli` | `python:3.10-slim-bookworm` | `.[report]` | `npc-screen --help` (headless CLI, non-root `appuser`) |
-| `runtime-ui` | `python:3.10-slim-bookworm` | `.[ui,report]` | `streamlit run ui/app_streamlit.py --server.address=0.0.0.0 --server.port=8501` |
+| `runtime-cli` | `python:3.10-slim-bookworm` | `.[pacs,report]` | `npc-screen --help` (headless CLI + PACS, non-root `appuser`) |
+| `runtime-ui` | `python:3.10-slim-bookworm` | `.[ui,pacs,report]` | `streamlit run ui/app_streamlit.py --server.address=0.0.0.0 --server.port=8501` |
 | `train-gpu` | `nvidia/cuda:11.8.0-runtime-ubuntu22.04` | `.[train,report]` | `bash` (CUDA 11.8 training environment) |
 
 ### Build

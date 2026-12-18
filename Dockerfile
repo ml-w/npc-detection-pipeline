@@ -22,12 +22,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY pyproject.toml requirements.txt README.md ./
 COPY utils ./utils
+COPY pacs ./pacs
 COPY discrimination_module ./discrimination_module
 COPY localisation_module ./localisation_module
 COPY cli_inference.py inference_api.py attention_render.py data_preparation.py ./
 
 RUN pip install --upgrade pip \
-    && pip install --no-cache-dir -e ".[report]"
+    && pip install --no-cache-dir -e ".[pacs,report]"
 
 
 FROM base AS runtime-cli
@@ -43,12 +44,12 @@ CMD ["--help"]
 FROM base AS runtime-ui
 
 COPY ui ./ui
-RUN pip install --no-cache-dir -e ".[ui,report]" \
+RUN pip install --no-cache-dir -e ".[ui,pacs,report]" \
     && useradd --create-home --shell /bin/bash appuser \
     && chown -R appuser:appuser /app
 USER appuser
 
-EXPOSE 8501
+EXPOSE 8501 11112
 CMD ["streamlit", "run", "ui/app_streamlit.py", "--server.address=0.0.0.0", "--server.port=8501"]
 
 
