@@ -1,7 +1,12 @@
 """Unit and headless smoke tests for Streamlit UI helpers and results viewer utilities."""
+import inspect
+import re
 import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -241,3 +246,77 @@ class TestStreamlitSmoke:
         at.run(timeout=15)
         assert not at.exception
         assert at.radio[0].options == ["Files", "Folder", "Server path"]
+
+
+# --------------------------------------------------------------------------------------------------
+# PACS Client-Memory Viewer Component
+# --------------------------------------------------------------------------------------------------
+class TestPacsViewerComponent:
+    def test_index_html_offline_and_valid_js(self):
+        html_path = UI_DIR / "pacs_viewer" / "index.html"
+        assert html_path.is_file()
+        html_text = html_path.read_text(encoding="utf-8")
+
+        # Strict offline hospital compliance: zero external HTTP(S) CDN links or URLs
+        assert "http://" not in html_text
+        assert "https://" not in html_text
+
+        # Required Streamlit component protocol & client cache lifecycle hooks
+        for token in (
+            "streamlit:componentReady",
+            "streamlit:render",
+            "streamlit:setFrameHeight",
+            "frameCache",
+            "beforeunload",
+        ):
+            assert token in html_text
+
+        match = re.search(r"<script>([\s\S]*)</script>", html_text)
+        assert match is not None
+        node_bin = shutil.which("node")
+        if node_bin:
+            with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8") as tmp:
+                tmp.write(match.group(1))
+                tmp.flush()
+                proc = subprocess.run(
+                    [node_bin, "--check", tmp.name],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                assert proc.returncode == 0, f"node --check failed:\n{proc.stderr}"
+
+    def test_pacs_viewer_exports_render_pacs_viewer(self):
+        import pacs_viewer
+
+        assert callable(pacs_viewer.render_pacs_viewer)
+        sig = inspect.signature(pacs_viewer.render_pacs_viewer)
+        assert list(sig.parameters) == ["manifest", "theme", "height", "key"]
+
+    def test_render_viewer_delegates_to_pacs_component_when_available(self, monkeypatch):
+        calls = {}
+        fake_manifest = {
+            "caseKey": "case_abc",
+            "caseId": "NPC_001",
+            "nSlices": 8,
+        }
+
+        def fake_register(rid, res):
+            calls["register"] = (rid, res)
+            return fake_manifest
+
+        def fake_render(manifest, *, theme="dark", height=760, key=None):
+            calls["render"] = (manifest, theme, height, key)
+
+        monkeypatch.setattr(app_streamlit, "register_pacs_case", fake_register)
+        monkeypatch.setattr(app_streamlit, "render_pacs_viewer", fake_render)
+        monkeypatch.setattr(app_streamlit.st, "markdown", lambda *a, **kw: None)
+        monkeypatch.setattr(app_streamlit.st, "session_state", {"theme": "light"})
+
+        res = SimpleNamespace(case_id="NPC_001")
+        # Call underlying unwrapped function directly (st.fragment skips execution in bare mode)
+        fn = getattr(app_streamlit.render_viewer, "__wrapped__", app_streamlit.render_viewer)
+        fn(res, "rid_123")
+
+        assert calls["register"] == ("rid_123", res)
+        assert calls["render"] == (fake_manifest, "light", 760, "pacs_rid_123")

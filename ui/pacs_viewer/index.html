@@ -1,0 +1,2076 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NPC PACS Client-Memory Viewer</title>
+<style>
+  :root,
+  [data-theme="dark"] {
+    --bg: #11141B;
+    --surface: #171B24;
+    --surface-2: #1E2430;
+    --ink: #EEF0F6;
+    --muted: #9BA3B5;
+    --line: #272D3C;
+    --accent: #6C5EC2;
+    --accent-ink: #A69AEF;
+    --cyan: #00E5FF;
+    --track: #252B3B;
+    --cached: #475569;
+    --frame-bg: #0B0D11;
+    --btn-hover: #262E3F;
+    color-scheme: dark;
+  }
+
+  [data-theme="light"] {
+    --bg: #F8F9FB;
+    --surface: #FFFFFF;
+    --surface-2: #F1F3F7;
+    --ink: #14171F;
+    --muted: #525A6B;
+    --line: #DDE2EC;
+    --accent: #5B4DA8;
+    --accent-ink: #5B4DA8;
+    --cyan: #00B8D4;
+    --track: #E5E9F2;
+    --cached: #94A3B8;
+    --frame-bg: #0B0D11;
+    --btn-hover: #E6EAF2;
+    color-scheme: light;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    color: var(--ink);
+    font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+    font-size: 13px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .mono {
+    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  #pacs-root {
+    background: var(--bg);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px;
+    outline: none;
+  }
+
+  #pacs-root:focus-visible {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+
+  .pacs-shell {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 272px;
+    gap: 14px;
+    align-items: start;
+  }
+
+  @media (max-width: 860px) {
+    .pacs-shell {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* Toolbar */
+  .pacs-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .btn-group {
+    display: inline-flex;
+    align-items: center;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .btn {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 9px;
+    border-radius: 5px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+
+  .btn:hover:not(:disabled) {
+    background: var(--btn-hover);
+    color: var(--ink);
+  }
+
+  .btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .btn.active {
+    background: var(--accent);
+    color: #FFFFFF;
+  }
+
+  .btn-outline {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--ink);
+  }
+
+  .btn-outline:hover:not(:disabled) {
+    background: var(--surface-2);
+    border-color: var(--accent);
+  }
+
+  .btn-cyan {
+    border-color: rgba(0, 229, 255, 0.35);
+    color: var(--ink);
+  }
+
+  .dot-cyan {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #00E5FF;
+    display: inline-block;
+  }
+
+  .dot-amber {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #FBBF24;
+    display: inline-block;
+  }
+
+  /* Viewports */
+  .view-stage {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .view-stage.single {
+    grid-template-columns: 1fr;
+  }
+
+  @media (max-width: 640px) {
+    .view-stage {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .vp-frame {
+    position: relative;
+    background: var(--frame-bg);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+    aspect-ratio: 1 / 1;
+    min-height: 260px;
+    max-height: 540px;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: crosshair;
+    user-select: none;
+    touch-action: none;
+  }
+
+  .vp-frame.single-wide {
+    max-height: 560px;
+  }
+
+  .vp-frame canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    image-rendering: auto;
+  }
+
+  .vp-hud {
+    position: absolute;
+    pointer-events: none;
+    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    line-height: 1.3;
+    color: rgba(238, 240, 246, 0.88);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
+    padding: 3px 6px;
+    border-radius: 4px;
+    background: rgba(11, 13, 17, 0.52);
+    max-width: 70%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .hud-tl { top: 8px; left: 8px; }
+  .hud-tr { top: 8px; right: 8px; text-align: right; color: rgba(186, 194, 210, 0.9); }
+  .hud-bl { bottom: 8px; left: 8px; display: flex; align-items: center; gap: 6px; }
+  .hud-br { bottom: 8px; right: 8px; text-align: right; color: rgba(166, 176, 194, 0.88); }
+
+  .hud-pill {
+    display: inline-block;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: rgba(0, 229, 255, 0.22);
+    border: 1px solid rgba(0, 229, 255, 0.55);
+    color: #00E5FF;
+    font-size: 10px;
+    font-weight: 600;
+  }
+
+  .vp-loading {
+    position: absolute;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: rgba(11, 13, 17, 0.45);
+    color: #EEF0F6;
+    font-size: 12px;
+    pointer-events: none;
+  }
+
+  .vp-loading.visible {
+    display: flex;
+  }
+
+  /* Grid mode */
+  .grid-stage {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+    background: var(--frame-bg);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px;
+    max-height: 620px;
+    overflow-y: auto;
+  }
+
+  @media (max-width: 720px) {
+    .grid-stage {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  .grid-tile {
+    position: relative;
+    background: #0B0D11;
+    border: 1.5px solid #1E2430;
+    border-radius: 5px;
+    overflow: hidden;
+    aspect-ratio: 1 / 1;
+    cursor: pointer;
+    transition: border-color 0.1s ease, transform 0.1s ease;
+  }
+
+  .grid-tile:hover {
+    border-color: var(--accent-ink);
+  }
+
+  .grid-tile.active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+
+  .grid-tile.has-seg::after {
+    content: "";
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #00E5FF;
+  }
+
+  .grid-tile canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .grid-label {
+    position: absolute;
+    top: 3px;
+    left: 4px;
+    font-family: 'IBM Plex Mono', ui-monospace, monospace;
+    font-size: 10px;
+    color: rgba(238, 240, 246, 0.9);
+    background: rgba(11, 13, 17, 0.65);
+    padding: 0 4px;
+    border-radius: 3px;
+    pointer-events: none;
+  }
+
+  /* Scrubber + PACS Cache Strip */
+  .scrubber-box {
+    margin-top: 10px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 9px 11px;
+  }
+
+  .scrub-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .scrub-slider-wrap {
+    flex: 1;
+    min-width: 160px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--accent);
+    cursor: pointer;
+    margin: 0;
+  }
+
+  .tick-strip {
+    display: grid;
+    gap: 2px;
+    height: 10px;
+    align-items: center;
+  }
+
+  .tick-cell {
+    height: 6px;
+    border-radius: 2px;
+    background: var(--track);
+    cursor: pointer;
+    position: relative;
+    transition: height 0.08s ease, background 0.12s ease;
+  }
+
+  .tick-cell.cached {
+    background: var(--cached);
+  }
+
+  .tick-cell.seg {
+    background: #00E5FF;
+    height: 8px;
+  }
+
+  .tick-cell.seg.cached {
+    box-shadow: inset 0 -2px 0 rgba(11, 13, 17, 0.35);
+  }
+
+  .tick-cell.current {
+    outline: 2px solid var(--accent-ink);
+    outline-offset: 1px;
+    height: 10px;
+    z-index: 1;
+  }
+
+  .scrub-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 7px;
+    font-size: 11px;
+    color: var(--muted);
+    flex-wrap: wrap;
+  }
+
+  .legend-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .swatch {
+    display: inline-block;
+    width: 9px;
+    height: 6px;
+    border-radius: 2px;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+
+  /* Colourbar */
+  .cbar-wrap {
+    margin-top: 8px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 11px;
+  }
+
+  .cbar-bar {
+    height: 10px;
+    border-radius: 5px;
+    border: 1px solid var(--line);
+  }
+
+  .cbar-labels {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  /* Control Sidebar */
+  .ctrl-panel {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .ctrl-section {
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 11px;
+  }
+
+  .ctrl-section:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+  }
+
+  .ctrl-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink);
+    margin: 0 0 8px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .ctrl-row {
+    margin-bottom: 8px;
+  }
+
+  .ctrl-row:last-child {
+    margin-bottom: 0;
+  }
+
+  .ctrl-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-bottom: 3px;
+  }
+
+  .ctrl-label b {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .check-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--ink);
+    cursor: pointer;
+    margin-bottom: 7px;
+  }
+
+  .check-row input[type="checkbox"] {
+    accent-color: var(--accent);
+    width: 14px;
+    height: 14px;
+    cursor: pointer;
+    margin: 0;
+  }
+
+  .seg-control {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .seg-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+
+  .seg-btn.active {
+    background: var(--accent);
+    color: #FFFFFF;
+  }
+
+  .seg-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .inline-input-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  select, input[type="number"] {
+    background: var(--surface-2);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 4px 6px;
+    font-family: inherit;
+    font-size: 12px;
+  }
+
+  .preset-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+    margin-bottom: 8px;
+  }
+
+  .dual-range {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .kbd-hint {
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+
+  .kbd-hint code {
+    font-family: 'IBM Plex Mono', ui-monospace, monospace;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    padding: 0 4px;
+    font-size: 10px;
+    color: var(--ink);
+  }
+
+  .caption-note {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 4px;
+  }
+
+  .hidden {
+    display: none !important;
+  }
+</style>
+</head>
+<body>
+<div id="pacs-root" tabindex="0" aria-label="PACS Client-Memory Volume and Attention Viewer">
+  <div class="pacs-shell">
+    <!-- Left Column: Toolbar + Viewports + Scrubber -->
+    <div>
+      <div class="pacs-toolbar">
+        <div class="btn-group" role="tablist" aria-label="Viewport layout">
+          <button type="button" class="btn active" id="view-side-btn">Side-by-Side</button>
+          <button type="button" class="btn" id="view-overlay-btn">Overlay</button>
+          <button type="button" class="btn" id="view-grid-btn">Grid (All)</button>
+        </div>
+
+        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+          <button type="button" class="btn btn-outline btn-cyan" id="jump-tumour-btn" title="Jump to peak tumour slice (T)">
+            <span class="dot-cyan"></span>Peak tumour
+          </button>
+          <button type="button" class="btn btn-outline" id="jump-attn-btn" title="Jump to peak attention slice (P)">
+            <span class="dot-amber"></span>Peak attn
+          </button>
+          <div class="btn-group">
+            <button type="button" class="btn" id="cine-btn" title="Toggle cine loop (Space)">Play</button>
+            <select id="cine-fps" aria-label="Cine frame rate" style="border:none;background:transparent;padding:2px 4px;font-size:11px;">
+              <option value="4">4 fps</option>
+              <option value="8" selected>8 fps</option>
+              <option value="12">12 fps</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Single / Side-by-Side Stage -->
+      <div id="single-stage" class="view-stage">
+        <div class="vp-frame" id="frame-plain" title="Drag horizontally for Window Width, vertically for Window Level; double-click to reset">
+          <canvas id="canvas-plain"></canvas>
+          <div class="vp-hud hud-tl" id="hud-plain-tl">MRI · Slice 0 / 0</div>
+          <div class="vp-hud hud-tr" id="hud-plain-tr">W/L --</div>
+          <div class="vp-hud hud-bl" id="hud-plain-bl">(x, y)</div>
+          <div class="vp-hud hud-br" id="hud-plain-br">Cache 0/0</div>
+          <div class="vp-loading" id="load-plain">Loading slice...</div>
+        </div>
+
+        <div class="vp-frame" id="frame-overlay" title="Drag horizontally for Window Width, vertically for Window Level; double-click to reset">
+          <canvas id="canvas-overlay"></canvas>
+          <div class="vp-hud hud-tl" id="hud-ov-tl">Attention · Slice 0 / 0</div>
+          <div class="vp-hud hud-tr" id="hud-ov-tr">Turbo · Mean</div>
+          <div class="vp-hud hud-bl" id="hud-ov-bl">(x, y)</div>
+          <div class="vp-hud hud-br" id="hud-ov-br">Cache 0/0</div>
+          <div class="vp-loading" id="load-overlay">Loading slice...</div>
+        </div>
+      </div>
+
+      <!-- Grid Stage -->
+      <div id="grid-stage" class="grid-stage hidden" aria-label="All slices grid"></div>
+
+      <!-- Slice Scrubber + PACS Cache Strip -->
+      <div class="scrubber-box">
+        <div class="scrub-row">
+          <button type="button" class="btn btn-outline" id="prev-slice-btn" title="Previous slice">Prev</button>
+          <div class="scrub-slider-wrap">
+            <input type="range" id="slice-slider" min="0" max="0" value="0" aria-label="Axial slice" />
+            <div class="tick-strip" id="tick-strip" title="Click any tick to jump. Cyan = tumour slice, Slate = cached in browser memory"></div>
+          </div>
+          <button type="button" class="btn btn-outline" id="next-slice-btn" title="Next slice">Next</button>
+          <span class="mono" id="slice-readout" style="font-size:12px; min-width:74px; text-align:right;">0 / 0</span>
+        </div>
+        <div class="scrub-meta">
+          <div class="legend-inline">
+            <span><span class="swatch" style="background:var(--cached)"></span>Cached in RAM</span>
+            <span><span class="swatch" style="background:#00E5FF"></span>Tumour slice</span>
+          </div>
+          <span class="mono" id="cache-status-line">Cache 0/0 · 0.0 MB</span>
+        </div>
+      </div>
+
+      <!-- Synchronized Colour Bar -->
+      <div class="cbar-wrap" id="cbar-wrap">
+        <div class="cbar-bar" id="cbar-bar"></div>
+        <div class="cbar-labels mono">
+          <span id="cbar-lo">low (&le;16% transparent)</span>
+          <span id="cbar-mid">per-case normalised attention</span>
+          <span id="cbar-hi">high (&ge;100% saturated)</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Column: Clinical Controls -->
+    <aside class="ctrl-panel">
+      <div class="ctrl-section">
+        <div class="ctrl-title">
+          <span>Attention Overlay</span>
+          <span class="mono" id="attn-badge" style="font-size:11px; color:var(--muted);">Mean</span>
+        </div>
+        <label class="check-row">
+          <input type="checkbox" id="chk-attn" checked />
+          <span>Show attention overlay</span>
+        </label>
+
+        <div class="ctrl-row">
+          <div class="ctrl-label"><span>Layers</span></div>
+          <div class="seg-control">
+            <button type="button" class="seg-btn active" data-mode="mean">Mean</button>
+            <button type="button" class="seg-btn" data-mode="max">Max</button>
+            <button type="button" class="seg-btn" data-mode="head">Head</button>
+          </div>
+          <div class="inline-input-row hidden" id="head-picker-row">
+            <span style="font-size:11.5px; color:var(--muted);">Head / Layer</span>
+            <input type="range" id="head-slider" min="0" max="0" value="0" style="flex:1;" />
+            <span class="mono" id="head-val" style="font-size:11.5px; min-width:22px; text-align:right;">0</span>
+          </div>
+        </div>
+
+        <div class="ctrl-row">
+          <div class="ctrl-label"><span>Colormap</span></div>
+          <div class="seg-control">
+            <button type="button" class="seg-btn active" data-cmap="turbo">Turbo</button>
+            <button type="button" class="seg-btn" data-cmap="inferno">Inferno</button>
+            <button type="button" class="seg-btn" data-cmap="jet">JET</button>
+          </div>
+        </div>
+
+        <div class="ctrl-row">
+          <div class="ctrl-label">
+            <span>Threshold range</span>
+            <b class="mono" id="thr-readout">16% – 100%</b>
+          </div>
+          <div class="dual-range">
+            <input type="range" id="thr-lo" min="0" max="99" value="16" aria-label="Lower attention threshold percent" />
+            <input type="range" id="thr-hi" min="1" max="100" value="100" aria-label="Upper attention threshold percent" />
+          </div>
+        </div>
+
+        <div class="ctrl-row">
+          <div class="ctrl-label">
+            <span>Opacity</span>
+            <b class="mono" id="alpha-readout">50%</b>
+          </div>
+          <input type="range" id="alpha-slider" min="0" max="100" value="50" aria-label="Attention opacity percent" />
+        </div>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-title"><span>Tumour Contour</span></div>
+        <label class="check-row">
+          <input type="checkbox" id="chk-seg" checked />
+          <span>Show tumour outline</span>
+        </label>
+        <div class="caption-note" id="seg-caption">No segmentation available.</div>
+        <div class="inline-input-row" style="margin-top:8px;">
+          <span style="font-size:11.5px; color:var(--muted);">Colour</span>
+          <select id="seg-color" style="flex:1;">
+            <option value="cyan" selected>Cyan (#00E5FF)</option>
+            <option value="white">White (#FFFFFF)</option>
+            <option value="yellow">Yellow (#FFE600)</option>
+          </select>
+          <select id="seg-width" aria-label="Contour width">
+            <option value="1">1px</option>
+            <option value="2" selected>2px</option>
+            <option value="3">3px</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-title">
+          <span>Window / Level (16-bit)</span>
+          <button type="button" class="btn" id="wl-reset-btn" style="padding:2px 6px; font-size:11px;">Reset</button>
+        </div>
+        <div class="preset-grid">
+          <button type="button" class="btn btn-outline" data-preset="default">Default (25–99%)</button>
+          <button type="button" class="btn btn-outline" data-preset="wide">Wide (1–99%)</button>
+          <button type="button" class="btn btn-outline" data-preset="soft">Soft (10–95%)</button>
+          <button type="button" class="btn btn-outline" id="wl-full-btn">Full (0–100%)</button>
+        </div>
+        <div class="ctrl-row">
+          <div class="ctrl-label">
+            <span>Window Lo</span>
+            <b class="mono" id="win-lo-readout">18%</b>
+          </div>
+          <input type="range" id="win-lo-slider" min="0" max="99" value="18" />
+        </div>
+        <div class="ctrl-row">
+          <div class="ctrl-label">
+            <span>Window Hi</span>
+            <b class="mono" id="win-hi-readout">89%</b>
+          </div>
+          <input type="range" id="win-hi-slider" min="1" max="100" value="89" />
+        </div>
+        <div class="caption-note">Drag on MRI canvas: horizontal = width, vertical = level. Double-click resets.</div>
+      </div>
+
+      <div class="ctrl-section">
+        <div class="ctrl-title"><span>Shortcuts</span></div>
+        <div class="kbd-hint">
+          <code>Wheel</code> / <code>←</code><code>→</code> Slice &nbsp;
+          <code>Space</code> Cine &nbsp;
+          <code>A</code> Attn &nbsp;
+          <code>S</code> Contour &nbsp;
+          <code>G</code> View &nbsp;
+          <code>T</code> Tumour &nbsp;
+          <code>P</code> Peak attn &nbsp;
+          <code>R</code> Reset W/L
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  // ---------------------------------------------------------------------------
+  // Streamlit Component v1 Messaging & Auto-Height
+  // ---------------------------------------------------------------------------
+  const postToStreamlit = (type, payload) => {
+    window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, payload || {}), "*");
+  };
+
+  const rootEl = document.getElementById("pacs-root");
+  let lastReportedHeight = 0;
+  let heightRaf = 0;
+
+  const scheduleHeightSync = () => {
+    if (heightRaf) return;
+    heightRaf = window.requestAnimationFrame(() => {
+      heightRaf = 0;
+      const h = Math.max(420, Math.ceil(rootEl.getBoundingClientRect().height + 8));
+      if (Math.abs(h - lastReportedHeight) >= 2) {
+        lastReportedHeight = h;
+        postToStreamlit("streamlit:setFrameHeight", { height: h });
+      }
+    });
+  };
+
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(scheduleHeightSync).observe(rootEl);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Precomputed 256-entry RGB Colormap LUTs (Turbo, Inferno, JET)
+  // ---------------------------------------------------------------------------
+  const buildTurboLut = () => {
+    const lut = new Uint8Array(256 * 3);
+    for (let i = 0; i < 256; i++) {
+      const x = i / 255;
+      const r = 34.61 + x * (1172.33 - x * (10793.56 - x * (33300.12 - x * (38394.49 - x * 14825.05))));
+      const g = 23.31 + x * (557.33 + x * (1225.33 - x * (3574.96 - x * (1073.77 + x * 707.56))));
+      const b = 27.20 + x * (3211.10 - x * (15327.97 - x * (27814.00 - x * (22569.18 - x * 6838.66))));
+      lut[i * 3] = Math.max(0, Math.min(255, Math.round(r)));
+      lut[i * 3 + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      lut[i * 3 + 2] = Math.max(0, Math.min(255, Math.round(b)));
+    }
+    return lut;
+  };
+
+  const buildInterpolatedLut = (stops) => {
+    const lut = new Uint8Array(256 * 3);
+    const n = stops.length - 1;
+    for (let i = 0; i < 256; i++) {
+      const pos = (i / 255) * n;
+      const idx = Math.min(n - 1, Math.floor(pos));
+      const frac = pos - idx;
+      const a = stops[idx];
+      const b = stops[idx + 1];
+      lut[i * 3] = Math.round(a[0] + (b[0] - a[0]) * frac);
+      lut[i * 3 + 1] = Math.round(a[1] + (b[1] - a[1]) * frac);
+      lut[i * 3 + 2] = Math.round(a[2] + (b[2] - a[2]) * frac);
+    }
+    return lut;
+  };
+
+  const buildJetLut = () => {
+    const lut = new Uint8Array(256 * 3);
+    for (let i = 0; i < 256; i++) {
+      const x = i / 255;
+      const r = Math.min(1, Math.max(0, 1.5 - Math.abs(4 * x - 3)));
+      const g = Math.min(1, Math.max(0, 1.5 - Math.abs(4 * x - 2)));
+      const b = Math.min(1, Math.max(0, 1.5 - Math.abs(4 * x - 1)));
+      lut[i * 3] = Math.round(r * 255);
+      lut[i * 3 + 1] = Math.round(g * 255);
+      lut[i * 3 + 2] = Math.round(b * 255);
+    }
+    return lut;
+  };
+
+  const LUTS = {
+    turbo: buildTurboLut(),
+    inferno: buildInterpolatedLut([
+      [0, 0, 4],
+      [40, 11, 84],
+      [101, 21, 110],
+      [159, 42, 99],
+      [212, 72, 66],
+      [245, 125, 21],
+      [250, 193, 39],
+      [252, 255, 164],
+    ]),
+    jet: buildJetLut(),
+  };
+
+  const SEG_COLORS = {
+    cyan: [0, 229, 255],
+    white: [255, 255, 255],
+    yellow: [255, 230, 0],
+  };
+
+  const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+  // ---------------------------------------------------------------------------
+  // PACS Client-Memory Series Cache & Lifecycle State
+  // ---------------------------------------------------------------------------
+  let manifest = null;
+  let activeCaseKey = null;
+  let activeAbort = null;
+  const frameCache = new Map(); // `${channel}:${z}` -> Uint16Array | Uint8Array
+  const inflight = new Map();   // `${channel}:${z}` -> Promise<TypedArray | null>
+  let cachedBytes = 0;
+
+  let prefetchToken = 0;
+  let prefetchHandle = null;
+  let prefetchUsingIdle = false;
+  let cineTimer = null;
+  let renderRaf = 0;
+
+  const state = {
+    z: 0,
+    viewMode: "side",      // "side" | "overlay" | "grid"
+    lastSingleView: "side",
+    showAttn: true,
+    attnMode: "mean",      // "mean" | "max" | "head"
+    attnHead: 0,
+    cmap: "turbo",         // "turbo" | "inferno" | "jet"
+    thrLoPct: 16,
+    thrHiPct: 100,
+    alphaPct: 50,
+    showSeg: true,
+    segColor: "cyan",
+    segWidth: 2,
+    winLo: 0.18,
+    winHi: 0.89,
+    playing: false,
+    fps: 8,
+    hoverX: -1,
+    hoverY: -1,
+    segSliceSet: new Set(),
+  };
+
+  // Reusable offscreen compositing buffers (zero per-frame allocations)
+  const offPlain = document.createElement("canvas");
+  const offOverlay = document.createElement("canvas");
+  const offPlainCtx = offPlain.getContext("2d");
+  const offOverlayCtx = offOverlay.getContext("2d");
+  let imgPlain = null;
+  let imgOverlay = null;
+  let scratchEdge = null;
+  let scratchDilate = null;
+  const gridTileCanvases = [];
+
+  // DOM References
+  const el = {
+    viewSideBtn: document.getElementById("view-side-btn"),
+    viewOverlayBtn: document.getElementById("view-overlay-btn"),
+    viewGridBtn: document.getElementById("view-grid-btn"),
+    jumpTumourBtn: document.getElementById("jump-tumour-btn"),
+    jumpAttnBtn: document.getElementById("jump-attn-btn"),
+    cineBtn: document.getElementById("cine-btn"),
+    cineFps: document.getElementById("cine-fps"),
+    singleStage: document.getElementById("single-stage"),
+    gridStage: document.getElementById("grid-stage"),
+    framePlain: document.getElementById("frame-plain"),
+    frameOverlay: document.getElementById("frame-overlay"),
+    canvasPlain: document.getElementById("canvas-plain"),
+    canvasOverlay: document.getElementById("canvas-overlay"),
+    hudPlainTl: document.getElementById("hud-plain-tl"),
+    hudPlainTr: document.getElementById("hud-plain-tr"),
+    hudPlainBl: document.getElementById("hud-plain-bl"),
+    hudPlainBr: document.getElementById("hud-plain-br"),
+    hudOvTl: document.getElementById("hud-ov-tl"),
+    hudOvTr: document.getElementById("hud-ov-tr"),
+    hudOvBl: document.getElementById("hud-ov-bl"),
+    hudOvBr: document.getElementById("hud-ov-br"),
+    loadPlain: document.getElementById("load-plain"),
+    loadOverlay: document.getElementById("load-overlay"),
+    prevSliceBtn: document.getElementById("prev-slice-btn"),
+    nextSliceBtn: document.getElementById("next-slice-btn"),
+    sliceSlider: document.getElementById("slice-slider"),
+    tickStrip: document.getElementById("tick-strip"),
+    sliceReadout: document.getElementById("slice-readout"),
+    cacheStatusLine: document.getElementById("cache-status-line"),
+    cbarWrap: document.getElementById("cbar-wrap"),
+    cbarBar: document.getElementById("cbar-bar"),
+    cbarLo: document.getElementById("cbar-lo"),
+    cbarHi: document.getElementById("cbar-hi"),
+    chkAttn: document.getElementById("chk-attn"),
+    attnBadge: document.getElementById("attn-badge"),
+    headPickerRow: document.getElementById("head-picker-row"),
+    headSlider: document.getElementById("head-slider"),
+    headVal: document.getElementById("head-val"),
+    thrLo: document.getElementById("thr-lo"),
+    thrHi: document.getElementById("thr-hi"),
+    thrReadout: document.getElementById("thr-readout"),
+    alphaSlider: document.getElementById("alpha-slider"),
+    alphaReadout: document.getElementById("alpha-readout"),
+    chkSeg: document.getElementById("chk-seg"),
+    segCaption: document.getElementById("seg-caption"),
+    segColor: document.getElementById("seg-color"),
+    segWidth: document.getElementById("seg-width"),
+    wlResetBtn: document.getElementById("wl-reset-btn"),
+    wlFullBtn: document.getElementById("wl-full-btn"),
+    winLoSlider: document.getElementById("win-lo-slider"),
+    winHiSlider: document.getElementById("win-hi-slider"),
+    winLoReadout: document.getElementById("win-lo-readout"),
+    winHiReadout: document.getElementById("win-hi-readout"),
+  };
+
+  const cancelPrefetch = () => {
+    prefetchToken += 1;
+    if (prefetchHandle !== null) {
+      if (prefetchUsingIdle && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(prefetchHandle);
+      } else {
+        window.clearTimeout(prefetchHandle);
+      }
+      prefetchHandle = null;
+    }
+  };
+
+  const stopCine = () => {
+    state.playing = false;
+    if (cineTimer !== null) {
+      window.clearInterval(cineTimer);
+      cineTimer = null;
+    }
+    el.cineBtn.textContent = "Play";
+    el.cineBtn.classList.remove("active");
+  };
+
+  const disposeCaseCache = () => {
+    stopCine();
+    cancelPrefetch();
+    if (activeAbort) {
+      activeAbort.abort();
+    }
+    activeAbort = typeof AbortController === "function" ? new AbortController() : null;
+    frameCache.clear();
+    inflight.clear();
+    cachedBytes = 0;
+  };
+
+  window.addEventListener("beforeunload", disposeCaseCache);
+  window.addEventListener("pagehide", disposeCaseCache);
+
+  // ---------------------------------------------------------------------------
+  // Transport & Decoding (lazy_http + inline_fallback)
+  // ---------------------------------------------------------------------------
+  const getBasePath = () =>
+    window.location.pathname.includes("/component/")
+      ? window.location.pathname.split("/component/")[0]
+      : "";
+
+  const sliceUrl = (caseKey, channel, z) =>
+    `${window.location.origin}${getBasePath()}/media/${manifest.urlPrefix}__${caseKey}__${channel}__${z}.bin`;
+
+  const decodeBase64Bytes = (b64) => {
+    const bin = window.atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  };
+
+  const decodeBufferForChannel = (channel, buf) => {
+    if (channel === "mri") {
+      if (IS_LITTLE_ENDIAN && (buf.byteLength & 1) === 0) {
+        return new Uint16Array(buf);
+      }
+      const n = Math.floor(buf.byteLength / 2);
+      const dv = new DataView(buf);
+      const out = new Uint16Array(n);
+      for (let i = 0; i < n; i++) {
+        out[i] = dv.getUint16(i * 2, true);
+      }
+      return out;
+    }
+    return new Uint8Array(buf);
+  };
+
+  const getActiveAttnChannel = () => {
+    if (!manifest || !manifest.hasAttention) return null;
+    if (state.attnMode === "max") return "attn_max";
+    if (state.attnMode === "head") return `attn_head_${state.attnHead}`;
+    return "attn_mean";
+  };
+
+  const loadInlineFallbackSlice = (channel, z) => {
+    const fb = manifest && manifest.inlineFallback;
+    if (!fb) return null;
+    if (channel === "mri" && Array.isArray(fb.mri_u8) && fb.mri_u8[z]) {
+      const u8 = decodeBase64Bytes(fb.mri_u8[z]);
+      const u16 = new Uint16Array(u8.length);
+      for (let i = 0; i < u8.length; i++) {
+        u16[i] = u8[i] * 257;
+      }
+      return u16;
+    }
+    if (channel === "seg" && Array.isArray(fb.seg_u8) && fb.seg_u8[z]) {
+      return decodeBase64Bytes(fb.seg_u8[z]);
+    }
+    if (channel.startsWith("attn_") && Array.isArray(fb.attn_mean_u8) && fb.attn_mean_u8[z]) {
+      return decodeBase64Bytes(fb.attn_mean_u8[z]);
+    }
+    return null;
+  };
+
+  const cachePut = (key, arr) => {
+    if (!arr) return;
+    if (!frameCache.has(key)) {
+      cachedBytes += arr.byteLength;
+    }
+    frameCache.set(key, arr);
+  };
+
+  const fetchSliceChannel = (channel, z) => {
+    if (!manifest || z < 0 || z >= manifest.nSlices) return Promise.resolve(null);
+    if (channel === "seg" && (!manifest.hasSeg || !state.segSliceSet.has(z))) {
+      return Promise.resolve(null);
+    }
+    if (channel.startsWith("attn_") && !manifest.hasAttention) {
+      return Promise.resolve(null);
+    }
+
+    const cacheKey = `${channel}:${z}`;
+    const existing = frameCache.get(cacheKey);
+    if (existing) return Promise.resolve(existing);
+
+    const pending = inflight.get(cacheKey);
+    if (pending) return pending;
+
+    if (manifest.transport === "inline_fallback") {
+      const arr = loadInlineFallbackSlice(channel, z);
+      if (arr) {
+        cachePut(cacheKey, arr);
+        updateCacheIndicators();
+      }
+      return Promise.resolve(arr);
+    }
+
+    const expectedCase = activeCaseKey;
+    const signal = activeAbort ? activeAbort.signal : undefined;
+    const url = sliceUrl(expectedCase, channel, z);
+
+    const p = fetch(url, { signal, credentials: "same-origin" })
+      .then((resp) => {
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return resp.arrayBuffer();
+      })
+      .then((buf) => {
+        if (expectedCase !== activeCaseKey) return null;
+        const arr = decodeBufferForChannel(channel, buf);
+        cachePut(cacheKey, arr);
+        updateCacheIndicators();
+        return arr;
+      })
+      .catch(() => null)
+      .finally(() => {
+        inflight.delete(cacheKey);
+      });
+
+    inflight.set(cacheKey, p);
+    return p;
+  };
+
+  const ensureSliceLoaded = (z) => {
+    if (!manifest) return Promise.resolve();
+    const tasks = [fetchSliceChannel("mri", z)];
+    const attnCh = state.showAttn ? getActiveAttnChannel() : null;
+    if (attnCh) tasks.push(fetchSliceChannel(attnCh, z));
+    if (state.showSeg && manifest.hasSeg && state.segSliceSet.has(z)) {
+      tasks.push(fetchSliceChannel("seg", z));
+    }
+    return Promise.all(tasks);
+  };
+
+  // ---------------------------------------------------------------------------
+  // Priority-First PACS Stack Prefetcher (Max 2 Concurrent Idle Fetches)
+  // ---------------------------------------------------------------------------
+  const schedulePrefetch = (centerZ) => {
+    cancelPrefetch();
+    if (!manifest || manifest.nSlices <= 0) return;
+
+    const token = prefetchToken;
+    const expectedCase = activeCaseKey;
+    const n = manifest.nSlices;
+    const attnCh = state.showAttn ? getActiveAttnChannel() : null;
+    const order = [];
+
+    for (let d = 0; d < n; d++) {
+      const candidates = d === 0 ? [centerZ] : [centerZ + d, centerZ - d];
+      for (const z of candidates) {
+        if (z < 0 || z >= n) continue;
+        if (!frameCache.has(`mri:${z}`)) order.push(["mri", z]);
+        if (attnCh && !frameCache.has(`${attnCh}:${z}`)) order.push([attnCh, z]);
+        if (manifest.hasSeg && state.segSliceSet.has(z) && !frameCache.has(`seg:${z}`)) {
+          order.push(["seg", z]);
+        }
+      }
+    }
+
+    if (order.length === 0) return;
+
+    let cursor = 0;
+    let activeWorkers = 0;
+    const MAX_CONCURRENT = 2;
+
+    const pump = () => {
+      if (token !== prefetchToken || expectedCase !== activeCaseKey) return;
+      while (activeWorkers < MAX_CONCURRENT && cursor < order.length) {
+        const [ch, z] = order[cursor++];
+        if (frameCache.has(`${ch}:${z}`)) continue;
+        activeWorkers += 1;
+        fetchSliceChannel(ch, z).then((arr) => {
+          activeWorkers -= 1;
+          if (token !== prefetchToken || expectedCase !== activeCaseKey) return;
+          if (arr && state.viewMode === "grid") {
+            drawGridTile(z);
+          } else if (arr && z === state.z) {
+            requestRender();
+          }
+          scheduleNextTick();
+        });
+      }
+    };
+
+    const scheduleNextTick = () => {
+      if (token !== prefetchToken || expectedCase !== activeCaseKey) return;
+      if (cursor >= order.length || activeWorkers >= MAX_CONCURRENT) return;
+      if (typeof window.requestIdleCallback === "function") {
+        prefetchUsingIdle = true;
+        prefetchHandle = window.requestIdleCallback(pump, { timeout: 120 });
+      } else {
+        prefetchUsingIdle = false;
+        prefetchHandle = window.setTimeout(pump, 16);
+      }
+    };
+
+    scheduleNextTick();
+  };
+
+  // ---------------------------------------------------------------------------
+  // 60 FPS Canvas2D Pixel Compositor & Contour Detector
+  // ---------------------------------------------------------------------------
+  const ensureCompositorBuffers = (w, h) => {
+    const nPix = w * h;
+    if (offPlain.width !== w || offPlain.height !== h) {
+      offPlain.width = w;
+      offPlain.height = h;
+      offOverlay.width = w;
+      offOverlay.height = h;
+      imgPlain = offPlainCtx.createImageData(w, h);
+      imgOverlay = offOverlayCtx.createImageData(w, h);
+      scratchEdge = new Uint8Array(nPix);
+      scratchDilate = new Uint8Array(nPix);
+    }
+  };
+
+  const computeContourMask = (seg, w, h, widthPx) => {
+    const nPix = w * h;
+    scratchEdge.fill(0);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        const idx = row + x;
+        if (seg[idx] === 0) continue;
+        if (
+          x === 0 || x === w - 1 || y === 0 || y === h - 1 ||
+          seg[idx - 1] === 0 || seg[idx + 1] === 0 ||
+          seg[idx - w] === 0 || seg[idx + w] === 0
+        ) {
+          scratchEdge[idx] = 1;
+        }
+      }
+    }
+    if (widthPx <= 1) return scratchEdge;
+
+    // Dilate boundary by 1px for width=2, or 1px Chebyshev (8-neighbor) for width=3
+    scratchDilate.set(scratchEdge);
+    const useDiag = widthPx >= 3;
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        const idx = row + x;
+        if (!scratchEdge[idx]) continue;
+        if (x > 0) scratchDilate[idx - 1] = 1;
+        if (x < w - 1) scratchDilate[idx + 1] = 1;
+        if (y > 0) scratchDilate[idx - w] = 1;
+        if (y < h - 1) scratchDilate[idx + w] = 1;
+        if (useDiag) {
+          if (x > 0 && y > 0) scratchDilate[idx - w - 1] = 1;
+          if (x < w - 1 && y > 0) scratchDilate[idx - w + 1] = 1;
+          if (x > 0 && y < h - 1) scratchDilate[idx + w - 1] = 1;
+          if (x < w - 1 && y < h - 1) scratchDilate[idx + w + 1] = 1;
+        }
+      }
+    }
+    return scratchDilate;
+  };
+
+  const composeIntoImageData = (mri, attn, seg, w, h, useOverlay) => {
+    const target = useOverlay ? imgOverlay.data : imgPlain.data;
+    const lo16 = state.winLo * 65535;
+    const hi16 = Math.max(lo16 + 1, state.winHi * 65535);
+    const invWin = 255 / (hi16 - lo16);
+
+    const thrLo255 = (state.thrLoPct / 100) * 255;
+    const thrHi255 = Math.max(thrLo255 + 1, (state.thrHiPct / 100) * 255);
+    const invThr = 1 / (thrHi255 - thrLo255);
+    const alpha = state.alphaPct / 100;
+    const lut = LUTS[state.cmap] || LUTS.turbo;
+    const nPix = w * h;
+
+    if (useOverlay && attn) {
+      for (let i = 0; i < nPix; i++) {
+        let g = (mri[i] - lo16) * invWin;
+        g = g < 0 ? 0 : g > 255 ? 255 : g;
+        let t = (attn[i] - thrLo255) * invThr;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const wBlend = t * alpha;
+        const oneMinus = 1 - wBlend;
+        const li = ((t * 255 + 0.5) | 0) * 3;
+        const p = i * 4;
+        target[p] = (g * oneMinus + lut[li] * wBlend) | 0;
+        target[p + 1] = (g * oneMinus + lut[li + 1] * wBlend) | 0;
+        target[p + 2] = (g * oneMinus + lut[li + 2] * wBlend) | 0;
+        target[p + 3] = 255;
+      }
+    } else {
+      for (let i = 0; i < nPix; i++) {
+        let g = (mri[i] - lo16) * invWin;
+        const v = g < 0 ? 0 : g > 255 ? 255 : g | 0;
+        const p = i * 4;
+        target[p] = v;
+        target[p + 1] = v;
+        target[p + 2] = v;
+        target[p + 3] = 255;
+      }
+    }
+
+    if (state.showSeg && seg) {
+      const contour = computeContourMask(seg, w, h, state.segWidth);
+      const [cr, cg, cb] = SEG_COLORS[state.segColor] || SEG_COLORS.cyan;
+      for (let i = 0; i < nPix; i++) {
+        if (contour[i]) {
+          const p = i * 4;
+          target[p] = cr;
+          target[p + 1] = cg;
+          target[p + 2] = cb;
+          target[p + 3] = 255;
+        }
+      }
+    }
+  };
+
+  const paintCanvasToFrame = (destCanvas, destFrame, offCanvas, imgData, w, h) => {
+    const rect = destFrame.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dw = Math.max(w, Math.round(rect.width * dpr));
+    const dh = Math.max(h, Math.round(rect.height * dpr));
+    if (destCanvas.width !== dw || destCanvas.height !== dh) {
+      destCanvas.width = dw;
+      destCanvas.height = dh;
+    }
+    const ctx = destCanvas.getContext("2d");
+    const offCtx = offCanvas.getContext("2d");
+    offCtx.putImageData(imgData, 0, 0);
+
+    ctx.fillStyle = "#0B0D11";
+    ctx.fillRect(0, 0, dw, dh);
+    const scale = Math.min(dw / w, dh / h);
+    const rw = w * scale;
+    const rh = h * scale;
+    const rx = (dw - rw) * 0.5;
+    const ry = (dh - rh) * 0.5;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(offCanvas, rx, ry, rw, rh);
+
+    // Synced hover crosshair
+    if (state.hoverX >= 0 && state.hoverY >= 0) {
+      const hx = rx + (state.hoverX + 0.5) * scale;
+      const hy = ry + (state.hoverY + 0.5) * scale;
+      ctx.save();
+      ctx.strokeStyle = "rgba(0, 229, 255, 0.5)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(rx, hy);
+      ctx.lineTo(rx + rw, hy);
+      ctx.moveTo(hx, ry);
+      ctx.lineTo(hx, ry + rh);
+      ctx.stroke();
+      ctx.restore();
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // Rendering & UI Sync
+  // ---------------------------------------------------------------------------
+  const requestRender = () => {
+    if (renderRaf) return;
+    renderRaf = window.requestAnimationFrame(() => {
+      renderRaf = 0;
+      renderActiveView();
+    });
+  };
+
+  const renderActiveView = () => {
+    if (!manifest) return;
+    updateHudText();
+
+    if (state.viewMode === "grid") {
+      for (let z = 0; z < manifest.nSlices; z++) {
+        drawGridTile(z);
+      }
+      return;
+    }
+
+    const w = manifest.width;
+    const h = manifest.height;
+    ensureCompositorBuffers(w, h);
+
+    const z = state.z;
+    const mri = frameCache.get(`mri:${z}`);
+    const attnCh = state.showAttn ? getActiveAttnChannel() : null;
+    const attn = attnCh ? frameCache.get(`${attnCh}:${z}`) : null;
+    const seg = state.showSeg && manifest.hasSeg && state.segSliceSet.has(z)
+      ? frameCache.get(`seg:${z}`)
+      : null;
+
+    const showPlainFrame = state.viewMode === "side";
+    const showOverlayFrame = state.viewMode === "overlay" || (state.viewMode === "side" && state.showAttn && manifest.hasAttention);
+
+    el.loadPlain.classList.toggle("visible", showPlainFrame && !mri);
+    el.loadOverlay.classList.toggle("visible", showOverlayFrame && (!mri || (state.showAttn && manifest.hasAttention && !attn)));
+
+    if (!mri) return;
+
+    if (showPlainFrame) {
+      composeIntoImageData(mri, null, seg, w, h, false);
+      paintCanvasToFrame(el.canvasPlain, el.framePlain, offPlain, imgPlain, w, h);
+    }
+
+    if (showOverlayFrame) {
+      composeIntoImageData(mri, attn, seg, w, h, Boolean(state.showAttn && manifest.hasAttention));
+      paintCanvasToFrame(el.canvasOverlay, el.frameOverlay, offOverlay, imgOverlay, w, h);
+    }
+  };
+
+  const drawGridTile = (z) => {
+    if (!manifest || !gridTileCanvases[z]) return;
+    const canvas = gridTileCanvases[z];
+    const w = manifest.width;
+    const h = manifest.height;
+    ensureCompositorBuffers(w, h);
+
+    const mri = frameCache.get(`mri:${z}`);
+    if (!mri) return;
+
+    const attnCh = state.showAttn ? getActiveAttnChannel() : null;
+    const attn = attnCh ? frameCache.get(`${attnCh}:${z}`) : null;
+    const seg = state.showSeg && manifest.hasSeg && state.segSliceSet.has(z)
+      ? frameCache.get(`seg:${z}`)
+      : null;
+
+    const useAttn = Boolean(state.showAttn && manifest.hasAttention && attn);
+    composeIntoImageData(mri, attn, seg, w, h, useAttn);
+
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const offCtx = useAttn ? offOverlayCtx : offPlainCtx;
+    const img = useAttn ? imgOverlay : imgPlain;
+    offCtx.putImageData(img, 0, 0);
+    canvas.getContext("2d").drawImage(useAttn ? offOverlay : offPlain, 0, 0);
+  };
+
+  const rebuildGridStage = () => {
+    el.gridStage.innerHTML = "";
+    gridTileCanvases.length = 0;
+    if (!manifest) return;
+
+    for (let z = 0; z < manifest.nSlices; z++) {
+      const tile = document.createElement("div");
+      tile.className = "grid-tile" + (state.segSliceSet.has(z) ? " has-seg" : "") + (z === state.z ? " active" : "");
+      tile.dataset.z = String(z);
+
+      const c = document.createElement("canvas");
+      gridTileCanvases.push(c);
+
+      const lbl = document.createElement("span");
+      lbl.className = "grid-label";
+      lbl.textContent = String(z);
+
+      tile.appendChild(c);
+      tile.appendChild(lbl);
+      tile.addEventListener("click", () => {
+        setSlice(z);
+        setViewMode(state.lastSingleView === "overlay" ? "overlay" : "side");
+      });
+      el.gridStage.appendChild(tile);
+    }
+  };
+
+  const rebuildTickStrip = () => {
+    el.tickStrip.innerHTML = "";
+    if (!manifest || manifest.nSlices <= 0) return;
+    el.tickStrip.style.gridTemplateColumns = `repeat(${manifest.nSlices}, minmax(0, 1fr))`;
+    for (let z = 0; z < manifest.nSlices; z++) {
+      const cell = document.createElement("div");
+      cell.className = "tick-cell";
+      cell.dataset.z = String(z);
+      cell.title = `Slice ${z}` + (state.segSliceSet.has(z) ? " (tumour)" : "");
+      cell.addEventListener("click", () => setSlice(z));
+      el.tickStrip.appendChild(cell);
+    }
+    updateCacheIndicators();
+  };
+
+  const updateCacheIndicators = () => {
+    if (!manifest) return;
+    const n = manifest.nSlices;
+    let mriCount = 0;
+    const cells = el.tickStrip.children;
+    for (let z = 0; z < n; z++) {
+      const isCached = frameCache.has(`mri:${z}`);
+      if (isCached) mriCount += 1;
+      const cell = cells[z];
+      if (cell) {
+        cell.classList.toggle("cached", isCached);
+        cell.classList.toggle("seg", state.segSliceSet.has(z));
+        cell.classList.toggle("current", z === state.z);
+      }
+    }
+    const mb = (cachedBytes / (1024 * 1024)).toFixed(1);
+    const cacheText = `Cache ${mriCount}/${n} · ${mb} MB`;
+    el.cacheStatusLine.textContent = cacheText;
+    el.hudPlainBr.textContent = cacheText;
+    el.hudOvBr.textContent = cacheText;
+  };
+
+  const updateColorBar = () => {
+    const showBar = Boolean(manifest && manifest.hasAttention && state.showAttn);
+    el.cbarWrap.classList.toggle("hidden", !showBar);
+    if (!showBar) return;
+
+    const lut = LUTS[state.cmap] || LUTS.turbo;
+    const stops = [];
+    for (let i = 0; i <= 8; i++) {
+      const idx = Math.round((i / 8) * 255) * 3;
+      stops.push(`rgb(${lut[idx]},${lut[idx + 1]},${lut[idx + 2]}) ${Math.round((i / 8) * 100)}%`);
+    }
+    el.cbarBar.style.background = `linear-gradient(90deg, ${stops.join(", ")})`;
+    el.cbarLo.innerHTML = `low (&le;${state.thrLoPct}% transparent)`;
+    el.cbarHi.innerHTML = `high (&ge;${state.thrHiPct}% saturated)`;
+  };
+
+  const updateHudText = () => {
+    if (!manifest) return;
+    const n = manifest.nSlices;
+    const z = state.z;
+    const wlStr = `W/L ${Math.round(state.winLo * 100)}–${Math.round(state.winHi * 100)}%`;
+    const modeLabel = state.attnMode === "head" ? `Head ${state.attnHead}` : state.attnMode === "max" ? "Max" : "Mean";
+    const cmapLabel = state.cmap === "jet" ? "JET" : state.cmap === "inferno" ? "Inferno" : "Turbo";
+
+    el.sliceReadout.textContent = `${z + 1} / ${n}`;
+    el.hudPlainTl.textContent = `${manifest.caseId} · Slice ${z + 1}/${n}`;
+    el.hudPlainTr.textContent = wlStr;
+    el.hudOvTl.textContent = `${manifest.caseId} · Slice ${z + 1}/${n}`;
+    el.hudOvTr.textContent = state.showAttn && manifest.hasAttention
+      ? `${cmapLabel} · ${modeLabel} · ${wlStr}`
+      : `MRI Only · ${wlStr}`;
+    el.attnBadge.textContent = modeLabel;
+
+    // Hover pixel readout
+    let blHtml = "Hover for value";
+    if (state.hoverX >= 0 && state.hoverY >= 0) {
+      const idx = state.hoverY * manifest.width + state.hoverX;
+      const attnCh = state.showAttn ? getActiveAttnChannel() : null;
+      const attnArr = attnCh ? frameCache.get(`${attnCh}:${z}`) : null;
+      const segArr = manifest.hasSeg && state.segSliceSet.has(z) ? frameCache.get(`seg:${z}`) : null;
+      const parts = [`(${state.hoverX}, ${state.hoverY})`];
+      if (attnArr) {
+        parts.push(`Attn ${Math.round((attnArr[idx] / 255) * 100)}%`);
+      }
+      blHtml = `<span>${parts.join(" · ")}</span>`;
+      if (segArr && segArr[idx] > 0) {
+        blHtml += `<span class="hud-pill">Tumour</span>`;
+      }
+    }
+    el.hudPlainBl.innerHTML = blHtml;
+    el.hudOvBl.innerHTML = blHtml;
+  };
+
+  // ---------------------------------------------------------------------------
+  // State Setters
+  // ---------------------------------------------------------------------------
+  const setSlice = (nextZ) => {
+    if (!manifest || manifest.nSlices <= 0) return;
+    const clamped = Math.max(0, Math.min(manifest.nSlices - 1, Math.round(nextZ)));
+    state.z = clamped;
+    el.sliceSlider.value = String(clamped);
+
+    if (state.viewMode === "grid") {
+      const tiles = el.gridStage.children;
+      for (let i = 0; i < tiles.length; i++) {
+        tiles[i].classList.toggle("active", i === clamped);
+      }
+    }
+
+    updateCacheIndicators();
+    updateHudText();
+    requestRender();
+
+    ensureSliceLoaded(clamped).then(() => {
+      requestRender();
+      schedulePrefetch(clamped);
+    });
+  };
+
+  const setViewMode = (mode) => {
+    state.viewMode = mode;
+    if (mode !== "grid") {
+      state.lastSingleView = mode;
+    }
+    el.viewSideBtn.classList.toggle("active", mode === "side");
+    el.viewOverlayBtn.classList.toggle("active", mode === "overlay");
+    el.viewGridBtn.classList.toggle("active", mode === "grid");
+
+    const isGrid = mode === "grid";
+    el.singleStage.classList.toggle("hidden", isGrid);
+    el.gridStage.classList.toggle("hidden", !isGrid);
+
+    const hasAttn = Boolean(manifest && manifest.hasAttention && state.showAttn);
+    if (mode === "side") {
+      el.framePlain.classList.remove("hidden");
+      el.frameOverlay.classList.toggle("hidden", !hasAttn);
+      el.singleStage.classList.toggle("single", !hasAttn);
+      el.framePlain.classList.toggle("single-wide", !hasAttn);
+      el.frameOverlay.classList.remove("single-wide");
+    } else if (mode === "overlay") {
+      el.framePlain.classList.add("hidden");
+      el.frameOverlay.classList.remove("hidden");
+      el.singleStage.classList.add("single");
+      el.frameOverlay.classList.add("single-wide");
+    }
+
+    if (isGrid) {
+      rebuildGridStage();
+      // Ensure every slice loads progressively when Grid is opened
+      schedulePrefetch(state.z);
+    }
+
+    requestRender();
+    scheduleHeightSync();
+  };
+
+  const setWindowNorm = (lo, hi) => {
+    const safeLo = Math.max(0, Math.min(0.99, lo));
+    const safeHi = Math.max(safeLo + 0.01, Math.min(1, hi));
+    state.winLo = safeLo;
+    state.winHi = safeHi;
+    const pLo = Math.round(safeLo * 100);
+    const pHi = Math.round(safeHi * 100);
+    el.winLoSlider.value = String(pLo);
+    el.winHiSlider.value = String(pHi);
+    el.winLoReadout.textContent = `${pLo}%`;
+    el.winHiReadout.textContent = `${pHi}%`;
+    requestRender();
+  };
+
+  const applyPreset = (name) => {
+    const defaults = (manifest && manifest.windowNormDefaults) || {};
+    const pair = defaults[name];
+    if (Array.isArray(pair) && pair.length === 2) {
+      setWindowNorm(Number(pair[0]), Number(pair[1]));
+      return;
+    }
+    if (name === "wide") setWindowNorm(0.01, 0.92);
+    else if (name === "soft") setWindowNorm(0.09, 0.81);
+    else setWindowNorm(0.18, 0.89);
+  };
+
+  const setAttentionMode = (mode) => {
+    state.attnMode = mode;
+    document.querySelectorAll("[data-mode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.mode === mode);
+    });
+    el.headPickerRow.classList.toggle("hidden", mode !== "head");
+    ensureSliceLoaded(state.z).then(() => {
+      requestRender();
+      schedulePrefetch(state.z);
+    });
+    scheduleHeightSync();
+  };
+
+  const setColormap = (cmap) => {
+    state.cmap = cmap;
+    document.querySelectorAll("[data-cmap]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.cmap === cmap);
+    });
+    updateColorBar();
+    requestRender();
+  };
+
+  const toggleCine = () => {
+    if (!manifest || manifest.nSlices <= 1) return;
+    if (state.playing) {
+      stopCine();
+      return;
+    }
+    state.playing = true;
+    el.cineBtn.textContent = "Pause";
+    el.cineBtn.classList.add("active");
+    const intervalMs = Math.max(40, Math.round(1000 / state.fps));
+    cineTimer = window.setInterval(() => {
+      if (!manifest) return;
+      const next = (state.z + 1) % manifest.nSlices;
+      setSlice(next);
+    }, intervalMs);
+  };
+
+  // ---------------------------------------------------------------------------
+  // Interactive Viewport Handlers (Wheel Scrub, Drag W/L, Crosshair Hover)
+  // ---------------------------------------------------------------------------
+  let wheelAccum = 0;
+  const onViewportWheel = (evt) => {
+    if (!manifest || manifest.nSlices <= 1) return;
+    evt.preventDefault();
+    wheelAccum += evt.deltaY;
+    const threshold = 24;
+    if (Math.abs(wheelAccum) >= threshold) {
+      const step = wheelAccum > 0 ? 1 : -1;
+      wheelAccum = 0;
+      setSlice(state.z + step);
+    }
+  };
+
+  let wlDrag = null;
+  const attachFrameEvents = (frame, canvas) => {
+    frame.addEventListener("wheel", onViewportWheel, { passive: false });
+
+    frame.addEventListener("dblclick", () => applyPreset("default"));
+
+    frame.addEventListener("pointerdown", (evt) => {
+      if (evt.button !== 0 || !manifest) return;
+      frame.setPointerCapture(evt.pointerId);
+      wlDrag = {
+        pointerId: evt.pointerId,
+        startX: evt.clientX,
+        startY: evt.clientY,
+        startLo: state.winLo,
+        startHi: state.winHi,
+      };
+    });
+
+    frame.addEventListener("pointermove", (evt) => {
+      if (!manifest) return;
+
+      if (wlDrag && evt.pointerId === wlDrag.pointerId) {
+        const dx = (evt.clientX - wlDrag.startX) / 220;
+        const dy = (evt.clientY - wlDrag.startY) / 220;
+        const startWidth = wlDrag.startHi - wlDrag.startLo;
+        const startLevel = (wlDrag.startLo + wlDrag.startHi) * 0.5;
+        const newWidth = Math.max(0.02, Math.min(1.0, startWidth + dx));
+        const newLevel = Math.max(0.01, Math.min(0.99, startLevel + dy));
+        setWindowNorm(newLevel - newWidth * 0.5, newLevel + newWidth * 0.5);
+        return;
+      }
+
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const w = manifest.width;
+      const h = manifest.height;
+      const scale = Math.min(rect.width / w, rect.height / h);
+      const rw = w * scale;
+      const rh = h * scale;
+      const ox = (rect.width - rw) * 0.5;
+      const oy = (rect.height - rh) * 0.5;
+      const px = Math.floor((evt.clientX - rect.left - ox) / scale);
+      const py = Math.floor((evt.clientY - rect.top - oy) / scale);
+      if (px >= 0 && px < w && py >= 0 && py < h) {
+        state.hoverX = px;
+        state.hoverY = py;
+      } else {
+        state.hoverX = -1;
+        state.hoverY = -1;
+      }
+      requestRender();
+    });
+
+    const endDrag = (evt) => {
+      if (wlDrag && evt.pointerId === wlDrag.pointerId) {
+        wlDrag = null;
+      }
+    };
+    frame.addEventListener("pointerup", endDrag);
+    frame.addEventListener("pointercancel", endDrag);
+    frame.addEventListener("pointerleave", () => {
+      state.hoverX = -1;
+      state.hoverY = -1;
+      requestRender();
+    });
+  };
+
+  attachFrameEvents(el.framePlain, el.canvasPlain);
+  attachFrameEvents(el.frameOverlay, el.canvasOverlay);
+
+  // ---------------------------------------------------------------------------
+  // Control Panel & Keyboard Event Wiring
+  // ---------------------------------------------------------------------------
+  el.viewSideBtn.addEventListener("click", () => setViewMode("side"));
+  el.viewOverlayBtn.addEventListener("click", () => setViewMode("overlay"));
+  el.viewGridBtn.addEventListener("click", () => setViewMode("grid"));
+
+  el.jumpTumourBtn.addEventListener("click", () => {
+    if (manifest && manifest.hasSeg) setSlice(manifest.peakTumourSlice);
+  });
+  el.jumpAttnBtn.addEventListener("click", () => {
+    if (manifest && manifest.hasAttention) setSlice(manifest.peakAttnSlice);
+  });
+
+  el.cineBtn.addEventListener("click", toggleCine);
+  el.cineFps.addEventListener("change", () => {
+    state.fps = Number(el.cineFps.value) || 8;
+    if (state.playing) {
+      stopCine();
+      toggleCine();
+    }
+  });
+
+  el.prevSliceBtn.addEventListener("click", () => setSlice(state.z - 1));
+  el.nextSliceBtn.addEventListener("click", () => setSlice(state.z + 1));
+  el.sliceSlider.addEventListener("input", () => setSlice(Number(el.sliceSlider.value)));
+
+  el.chkAttn.addEventListener("change", () => {
+    state.showAttn = el.chkAttn.checked;
+    setViewMode(state.viewMode);
+    updateColorBar();
+    ensureSliceLoaded(state.z).then(() => {
+      requestRender();
+      schedulePrefetch(state.z);
+    });
+  });
+
+  document.querySelectorAll("[data-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => setAttentionMode(btn.dataset.mode));
+  });
+
+  el.headSlider.addEventListener("input", () => {
+    state.attnHead = Number(el.headSlider.value);
+    el.headVal.textContent = String(state.attnHead);
+    if (state.attnMode === "head") {
+      ensureSliceLoaded(state.z).then(() => {
+        requestRender();
+        schedulePrefetch(state.z);
+      });
+    }
+  });
+
+  document.querySelectorAll("[data-cmap]").forEach((btn) => {
+    btn.addEventListener("click", () => setColormap(btn.dataset.cmap));
+  });
+
+  const syncThreshold = () => {
+    let lo = Number(el.thrLo.value);
+    let hi = Number(el.thrHi.value);
+    if (lo >= hi) {
+      hi = Math.min(100, lo + 1);
+      lo = Math.max(0, hi - 1);
+      el.thrLo.value = String(lo);
+      el.thrHi.value = String(hi);
+    }
+    state.thrLoPct = lo;
+    state.thrHiPct = hi;
+    el.thrReadout.textContent = `${lo}% – ${hi}%`;
+    updateColorBar();
+    requestRender();
+  };
+  el.thrLo.addEventListener("input", syncThreshold);
+  el.thrHi.addEventListener("input", syncThreshold);
+
+  el.alphaSlider.addEventListener("input", () => {
+    state.alphaPct = Number(el.alphaSlider.value);
+    el.alphaReadout.textContent = `${state.alphaPct}%`;
+    requestRender();
+  });
+
+  el.chkSeg.addEventListener("change", () => {
+    state.showSeg = el.chkSeg.checked;
+    ensureSliceLoaded(state.z).then(() => requestRender());
+  });
+  el.segColor.addEventListener("change", () => {
+    state.segColor = el.segColor.value;
+    requestRender();
+  });
+  el.segWidth.addEventListener("change", () => {
+    state.segWidth = Number(el.segWidth.value) || 2;
+    requestRender();
+  });
+
+  document.querySelectorAll("[data-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => applyPreset(btn.dataset.preset));
+  });
+  el.wlResetBtn.addEventListener("click", () => applyPreset("default"));
+  el.wlFullBtn.addEventListener("click", () => setWindowNorm(0, 1));
+
+  el.winLoSlider.addEventListener("input", () => {
+    const lo = Number(el.winLoSlider.value) / 100;
+    setWindowNorm(lo, Math.max(lo + 0.01, state.winHi));
+  });
+  el.winHiSlider.addEventListener("input", () => {
+    const hi = Number(el.winHiSlider.value) / 100;
+    setWindowNorm(Math.min(state.winLo, hi - 0.01), hi);
+  });
+
+  rootEl.addEventListener("keydown", (evt) => {
+    if (!manifest) return;
+    const tag = evt.target && evt.target.tagName;
+    if (tag === "INPUT" || tag === "SELECT") {
+      if (evt.key !== " ") return;
+    }
+    switch (evt.key) {
+      case "ArrowLeft":
+      case "ArrowUp":
+        evt.preventDefault();
+        setSlice(state.z - 1);
+        break;
+      case "ArrowRight":
+      case "ArrowDown":
+        evt.preventDefault();
+        setSlice(state.z + 1);
+        break;
+      case " ":
+        evt.preventDefault();
+        toggleCine();
+        break;
+      case "a":
+      case "A":
+        if (manifest.hasAttention) {
+          el.chkAttn.checked = !el.chkAttn.checked;
+          el.chkAttn.dispatchEvent(new Event("change"));
+        }
+        break;
+      case "s":
+      case "S":
+        if (manifest.hasSeg && state.segSliceSet.size > 0) {
+          el.chkSeg.checked = !el.chkSeg.checked;
+          el.chkSeg.dispatchEvent(new Event("change"));
+        }
+        break;
+      case "g":
+      case "G":
+        setViewMode(state.viewMode === "side" ? "overlay" : state.viewMode === "overlay" ? "grid" : "side");
+        break;
+      case "t":
+      case "T":
+        if (manifest.hasSeg) setSlice(manifest.peakTumourSlice);
+        break;
+      case "p":
+      case "P":
+        if (manifest.hasAttention) setSlice(manifest.peakAttnSlice);
+        break;
+      case "r":
+      case "R":
+        applyPreset("default");
+        break;
+      default:
+        break;
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Incoming Streamlit Render Lifecycle
+  // ---------------------------------------------------------------------------
+  const initCase = (nextManifest) => {
+    disposeCaseCache();
+    manifest = nextManifest;
+    activeCaseKey = nextManifest.caseKey;
+    state.segSliceSet = new Set(nextManifest.segSlices || []);
+
+    const nSlices = Math.max(1, Number(nextManifest.nSlices) || 1);
+    const nLayers = Math.max(1, Number(nextManifest.nLayers) || 1);
+    el.sliceSlider.min = "0";
+    el.sliceSlider.max = String(nSlices - 1);
+
+    el.headSlider.min = "0";
+    el.headSlider.max = String(nLayers - 1);
+    state.attnHead = Math.min(nLayers - 1, Math.max(0, nLayers - 1));
+    el.headSlider.value = String(state.attnHead);
+    el.headVal.textContent = String(state.attnHead);
+
+    const hasAttn = Boolean(nextManifest.hasAttention);
+    el.chkAttn.disabled = !hasAttn;
+    el.chkAttn.checked = hasAttn;
+    state.showAttn = hasAttn;
+    el.jumpAttnBtn.disabled = !hasAttn;
+
+    const hasSegSlices = Boolean(nextManifest.hasSeg && state.segSliceSet.size > 0);
+    el.chkSeg.disabled = !hasSegSlices;
+    el.chkSeg.checked = hasSegSlices;
+    state.showSeg = hasSegSlices;
+    el.jumpTumourBtn.disabled = !hasSegSlices;
+
+    if (!nextManifest.hasSeg) {
+      el.segCaption.textContent = "No segmentation was produced for this run.";
+    } else if (state.segSliceSet.size === 0) {
+      el.segCaption.textContent = "Localisation found no tumour (empty mask).";
+    } else {
+      const sorted = Array.from(state.segSliceSet).sort((a, b) => a - b);
+      el.segCaption.textContent = `Tumour on slices ${sorted[0]}–${sorted[sorted.length - 1]} (peak ${nextManifest.peakTumourSlice}).`;
+    }
+
+    const defWin = (nextManifest.windowNormDefaults && nextManifest.windowNormDefaults.default) || [0.18, 0.89];
+    setWindowNorm(Number(defWin[0]), Number(defWin[1]));
+    updateColorBar();
+    rebuildTickStrip();
+
+    const initialZ = Number.isInteger(nextManifest.defaultSlice)
+      ? nextManifest.defaultSlice
+      : Math.floor(nSlices / 2);
+
+    setViewMode(state.viewMode);
+    setSlice(initialZ);
+  };
+
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || data.type !== "streamlit:render") return;
+    const args = data.args || {};
+
+    const theme = args.theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", theme);
+
+    if (args.manifest && args.manifest.caseKey) {
+      if (args.manifest.caseKey !== activeCaseKey) {
+        initCase(args.manifest);
+      } else {
+        // Same caseKey (e.g., Light/Dark toggle): keep client RAM cache warm and repaint
+        requestRender();
+      }
+    }
+    scheduleHeightSync();
+  });
+
+  postToStreamlit("streamlit:componentReady", { apiVersion: 1 });
+  scheduleHeightSync();
+})();
+</script>
+</body>
+</html>
