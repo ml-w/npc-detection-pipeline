@@ -418,6 +418,7 @@ class rAIdiologistInferencer(BinaryClassificationInferencer):
         gt_list = []
         pred_list = []
         conf_list = []
+        rnn_logit_list = []
 
         with torch.no_grad():
             self.net = self.net.eval()
@@ -467,11 +468,15 @@ class rAIdiologistInferencer(BinaryClassificationInferencer):
                     pred = torch.sigmoid(out[..., 0].view(-1, 1).cpu())
                     pred_list.append(pred.item())
 
-                    # Save confidence if available
+                    # Save confidence and RNN-only logit if available
                     try:
-                        conf_list.append(out[..., 2].item())
+                        conf_list.append(out[..., 1].item())
                     except IndexError:
                         conf_list.append(None)
+                    try:
+                        rnn_logit_list.append(out[..., 2].item())
+                    except IndexError:
+                        rnn_logit_list.append(None)
 
                 # Collect ground truth if available
                 if 'gt' in subject:
@@ -498,6 +503,10 @@ class rAIdiologistInferencer(BinaryClassificationInferencer):
             # Add confidence if available
             if any(conf is not None for conf in conf_list):
                 data['Conf_0'] = conf_list
+
+            # Add RNN-only logit if available
+            if any(logit is not None for logit in rnn_logit_list):
+                data['RNN_Logit_0'] = rnn_logit_list
 
             # Create the data frame
             df = pd.DataFrame(data)

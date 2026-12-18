@@ -20,6 +20,7 @@ Each step is also available as a standalone Python function (``run_normalize``,
 
 import copy
 import csv
+import json
 import os
 import re
 import shutil
@@ -125,8 +126,52 @@ _DEFAULT_MODELS_DIR = _ROOT / 'models_weights'
 # Helpers
 # ---------------------------------------------------------------------------
 
+def _is_dicom_file(p: Path) -> bool:
+    """True for ``.dcm`` / ``.ima`` files (case-insensitive) or files with ``DICM`` magic at offset 128."""
+    name = p.name.lower()
+    if name.endswith(('.nii', '.nii.gz', '.zip')):
+        return False
+    if p.suffix.lower() in ('.dcm', '.ima'):
+        return True
+    try:
+        if not p.is_file() or p.stat().st_size < 132:
+            return False
+        with open(p, 'rb') as f:
+            f.seek(128)
+            return f.read(4) == b'DICM'
+    except OSError:
+        return False
+
+
 def _is_dicom_dir(path: Path) -> bool:
-    return any(path.rglob('*.dcm')) or any(path.rglob('*.IMA'))
+    try:
+        return any(
+            p.is_file() and not p.name.startswith('.') and _is_dicom_file(p)
+            for p in path.rglob('*')
+        )
+    except OSError:
+        return False
+
+
+def _resolve_norm_states(models_dir: Path, sequence: str) -> Path:
+    """Resolve the normaliser state directory for ``sequence`` under ``models_dir``."""
+    seq = (sequence or 'T2WFS').strip()
+    if seq == 'T2WFS':
+        primary = models_dir / 'Normalization-T2w-fs'
+        if primary.is_dir():
+            return primary
+        fallback = models_dir / 'norm_states' / 'T2WFS'
+        if fallback.is_dir():
+            return fallback
+        raise click.UsageError(
+            f"Normalization states for sequence 'T2WFS' not found at {primary} or {fallback}."
+        )
+    target = models_dir / 'norm_states' / seq
+    if target.is_dir():
+        return target
+    raise click.UsageError(
+        f"Normalization states for sequence '{seq}' not found at {target}."
+    )
 
 
 def _make_fallback_probmap(nyul_dir: Path, huang_dir: Path, logger: MNTSLogger) -> None:
@@ -394,7 +439,7 @@ def normalize_cmd(
                     verbose=True, keep_file=True, log_level='debug') as logger:
         MNTSLogger.set_global_verbosity(True)
         norm_graph  = _LOCTEXTHIST_ASSETS / 'normalization_t2w.yaml'
-        norm_states = models_dir / 'Normalization-T2w-fs'
+        norm_states = _resolve_norm_states(models_dir, sequence)
         logger.info(f"Normalization graph : {norm_graph}")
         logger.info(f"Normalization states: {norm_states}")
         run_normalize(input_dir, output_dir, norm_graph, norm_states, logger, debug=debug)
@@ -491,7 +536,7 @@ def localize_cmd(
 
         if run_norm:
             norm_graph  = _LOCTEXTHIST_ASSETS / 'normalization_t2w.yaml'
-            norm_states = models_dir / 'Normalization-T2w-fs'
+            norm_states = _resolve_norm_states(models_dir, sequence)
             norm_out    = output_dir / 'normalized'
             logger.info(f"Running normalisation on {input_dir} → {norm_out}")
             nyul_dir, pmap_dir = run_normalize(
@@ -657,11 +702,11 @@ def pipeline(
             resolved_id_list = str(p) if p.exists() else id_list
 
         norm_graph  = _LOCTEXTHIST_ASSETS / 'normalization_t2w.yaml'
-        norm_states = models_dir / 'Normalization-T2w-fs'
+        norm_states = None if skip_norm else _resolve_norm_states(models_dir, sequence)
         seg_ckpt    = models_dir / f'checkpoints/NPC_segment_{sequence}_v1.0.pt'
 
         logger.info(f"Normalization graph : {norm_graph}")
-        logger.info(f"Normalization states: {norm_states}")
+        logger.info(f"Normalization states: {norm_states if norm_states is not None else '(skipped)'}")
         logger.info(f"Segmentation ckpt   : {seg_ckpt}")
         logger.info(f"rAIdiologist ckpt   : {rai_checkpoint}")
         logger.info(f"rAI transform       : {_RAI_TRANSFORM_INF}")
@@ -798,6 +843,11 @@ def _inspect_case_state(
     normalize: bool,
     existing_rows: Dict[str, Dict[str, Any]],
     expected_slices: Optional[int] = None,
+    *,
+    input_hash: Optional[str] = None,
+    checkpoint_hash: Optional[str] = None,
+    attention_reduce: Optional[str] = None,
+    contour: Optional[bool] = None,
 ) -> Tuple[bool, bool, Optional[Path]]:
     """
     Return (is_complete, needs_discrimination, precomputed_seg_path).
@@ -810,11 +860,38 @@ def _inspect_case_state(
     seg_path = case_dir / 'segmentation.nii.gz'
     grid_path = case_dir / 'attention_grid.png'
     attn_dir = case_dir / 'attention'
+    meta_path = case_dir / '.case_meta.json'
+
+    meta: Optional[Dict[str, Any]] = None
+    if meta_path.is_file():
+        try:
+            loaded = json.loads(meta_path.read_text(encoding='utf-8'))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except (OSError, ValueError):
+            meta = None
+
+    row = existing_rows.get(stem)
+
+    # Check if input content or normalisation setting changed -> invalidates segmentation too
+    input_mismatch = False
+    if input_hash is not None:
+        recorded_input_hash = meta.get('input_hash') if meta is not None else (row.get('input_hash') if row else None)
+        if recorded_input_hash and recorded_input_hash != input_hash:
+            input_mismatch = True
+
+    norm_mismatch = False
+    if meta is not None and 'normalized' in meta:
+        if bool(meta.get('normalized')) != bool(normalize):
+            norm_mismatch = True
+    elif row and row.get('normalized') in ('true', 'false'):
+        if row.get('normalized') != ('true' if normalize else 'false'):
+            norm_mismatch = True
 
     # 1. Step 2 (Localisation)
     valid_seg = False
     if localize:
-        if seg_path.is_file() and seg_path.stat().st_size > 0:
+        if not input_mismatch and not norm_mismatch and seg_path.is_file() and seg_path.stat().st_size > 0:
             try:
                 import SimpleITK as sitk
                 reader = sitk.ImageFileReader()
@@ -827,14 +904,13 @@ def _inspect_case_state(
     else:
         valid_seg = True # Not needed
 
-    # 2. Step 3 (Discrimination + PNGs + CSV)
+    # 2. Step 3 (Discrimination + PNGs + CSV + Metadata)
     valid_pngs = False
     if _is_valid_png(grid_path) and attn_dir.is_dir():
         expected_paths = [attn_dir / f'slice_{k:02d}.png' for k in range(expected_slices)]
         if expected_slices > 0 and all(_is_valid_png(p) for p in expected_paths):
             valid_pngs = True
 
-    row = existing_rows.get(stem)
     valid_csv = (
         bool(row) and row.get('status') == 'ok' and
         row.get('dual_crop') == ('true' if dual_crop else 'false') and
@@ -842,11 +918,66 @@ def _inspect_case_state(
         row.get('normalized') == ('true' if normalize else 'false')
     )
 
-    if valid_seg and valid_pngs and valid_csv:
+    valid_meta = True
+    if input_mismatch or norm_mismatch:
+        valid_meta = False
+    elif meta is not None:
+        if (
+            meta.get('dual_crop') != bool(dual_crop)
+            or meta.get('localized') != bool(localize)
+            or meta.get('normalized') != bool(normalize)
+        ):
+            valid_meta = False
+        if input_hash is not None and meta.get('input_hash') != input_hash:
+            valid_meta = False
+        if checkpoint_hash is not None and meta.get('checkpoint_hash') != checkpoint_hash:
+            valid_meta = False
+        if attention_reduce is not None and meta.get('attention_reduce') != attention_reduce:
+            valid_meta = False
+        if contour is not None and meta.get('contour') != bool(contour):
+            valid_meta = False
+    elif any(v is not None for v in (checkpoint_hash, attention_reduce, contour)):
+        valid_meta = False
+
+    if valid_seg and valid_pngs and valid_csv and valid_meta:
         return True, False, (seg_path if localize else None)
     if valid_seg:
         return False, True, (seg_path if localize else None)
     return False, True, None
+
+
+def _merged_resume_rows(
+    current_rows: List[Dict[str, Any]],
+    prior_rows: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Preserve unvisited prior rows when writing incrementally during --resume."""
+    if not prior_rows:
+        return current_rows
+    visited_stems = {r.get('stem') for r in current_rows if r.get('stem')}
+    visited_non_stem_cases = {r.get('case') for r in current_rows if not r.get('stem') and r.get('case')}
+    tail = [
+        r for r in prior_rows
+        if (r.get('stem') and r.get('stem') not in visited_stems)
+        or (not r.get('stem') and r.get('case') not in visited_non_stem_cases)
+    ]
+    return list(current_rows) + tail
+
+
+def _write_case_meta(case_dir: Path, meta: Dict[str, Any]) -> None:
+    """Atomically write per-case resume metadata JSON."""
+    meta_path = case_dir / '.case_meta.json'
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode='w', suffix='.json', dir=str(case_dir), delete=False, encoding='utf-8'
+        ) as f:
+            tmp_path = Path(f.name)
+            json.dump(meta, f, indent=2, sort_keys=True)
+        os.replace(tmp_path, meta_path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _write_results_csv(rows: List[Dict[str, Any]], path: Path) -> None:
@@ -955,26 +1086,13 @@ def batch_cmd(
     
     for p in inputs:
         if p.is_dir():
-            groups.append((p.name, [p], False)) # API detects kind
+            groups.append((p.name, [p], _is_dicom_dir(p))) # API detects kind
         elif p.suffix.lower() == '.zip':
             groups.append((p.stem, [p], False))
         elif p.name.lower().endswith(('.nii', '.nii.gz')):
             nifti_group.append(p)
-        elif p.suffix.lower() in (('.dcm', '.ima')) or (p.is_file() and p.stat().st_size > 128):
-            # Check for DICM magic if no extension
-            is_dicom = False
-            if p.suffix.lower() in (('.dcm', '.ima')):
-                is_dicom = True
-            else:
-                with open(p, 'rb') as f:
-                    f.seek(128)
-                    if f.read(4) == b'DICM':
-                        is_dicom = True
-            
-            if is_dicom:
-                dicom_group.append(p)
-            else:
-                groups.append((p.name, [p], False)) # Let API fail it
+        elif _is_dicom_file(p):
+            dicom_group.append(p)
         else:
             groups.append((p.name, [p], False))
 
@@ -985,8 +1103,20 @@ def batch_cmd(
         label = dicom_group[0].parent.name if dicom_group else "DICOM files"
         groups.append((label, dicom_group, True))
 
+    has_dicom_group = any(is_dicom for _, _, is_dicom in groups)
+    if has_dicom_group:
+        if not models_dir:
+            raise click.UsageError(
+                "DICOM input is always converted and normalised; pass --models-dir with Normalization-T2w-fs/."
+            )
+        norm_dir = models_dir / 'Normalization-T2w-fs'
+        if not norm_dir.is_dir():
+            raise click.UsageError(f"Normalization states not found at {norm_dir}.")
+
     # 3. Processing
+    checkpoint_hash = api.get_file_hash(checkpoint)
     results_rows = []
+    prior_rows: List[Dict[str, Any]] = []
     existing_rows_by_stem = {}
     results_csv_path = output_dir / 'results.csv'
     if resume and results_csv_path.exists():
@@ -994,10 +1124,15 @@ def batch_cmd(
             with open(results_csv_path, 'r', encoding='utf-8') as f:
                 reader = csv.DictReader(f)
                 for r in reader:
+                    prior_rows.append(r)
                     if r.get('stem'):
                         existing_rows_by_stem[r['stem']] = r
         except Exception as e:
             click.echo(f"Warning: could not read existing results.csv for resume: {e}", err=True)
+
+    def _flush_csv() -> None:
+        rows_to_write = _merged_resume_rows(results_rows, prior_rows) if resume else results_rows
+        _write_results_csv(rows_to_write, results_csv_path)
 
     used_stems = set()
     resumed_count = 0
@@ -1006,13 +1141,13 @@ def batch_cmd(
         click.echo(f"Processing group: {label}", err=True)
         
         # Handle DICOM validation for skips
-        if is_dicom and not models_dir:
+        if is_dicom and (not models_dir or not (models_dir / 'Normalization-T2w-fs').is_dir()):
             row = {
                 'case': label, 'status': 'failed', 'input': " ".join(str(p) for p in paths),
-                'error': "DICOM input is always converted and normalised; pass --models-dir (e.g. models_weights/)"
+                'error': "DICOM input is always converted and normalised; pass --models-dir with Normalization-T2w-fs/"
             }
             results_rows.append(row)
-            _write_results_csv(results_rows, results_csv_path)
+            _flush_csv()
             continue
 
         try:
@@ -1020,13 +1155,13 @@ def batch_cmd(
             tmp_dir = Path(tempfile.mkdtemp(prefix="npc_batch_scout_"))
             try:
                 kind, files = api.detect_input(paths, tmp_dir / "expand")
-                if kind == "dicom" and not models_dir:
+                if kind == "dicom" and (not models_dir or not (models_dir / 'Normalization-T2w-fs').is_dir()):
                     row = {
                         'case': label, 'status': 'failed', 'input': " ".join(str(p) for p in paths),
-                        'error': "DICOM input is always converted and normalised; pass --models-dir (e.g. models_weights/)"
+                        'error': "DICOM input is always converted and normalised; pass --models-dir with Normalization-T2w-fs/"
                     }
                     results_rows.append(row)
-                    _write_results_csv(results_rows, results_csv_path)
+                    _flush_csv()
                     continue
 
                 cases = []
@@ -1061,10 +1196,13 @@ def batch_cmd(
                     elif kind == 'dicom' and not all_series:
                         case_name = label
                     
-                    # Stem sanitization
-                    stem_base = name
-                    if stem_base.endswith('.nii.gz'): stem_base = stem_base[:-7]
-                    elif stem_base.endswith('.nii'): stem_base = stem_base[:-4]
+                    # Stem sanitization (derive from case_name, never generic "DICOM series")
+                    stem_base = case_name
+                    lower_base = stem_base.lower()
+                    if lower_base.endswith('.nii.gz'):
+                        stem_base = stem_base[:-7]
+                    elif lower_base.endswith('.nii'):
+                        stem_base = stem_base[:-4]
                     stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem_base).strip("._") or "case"
                     
                     # De-duplicate stem
@@ -1075,11 +1213,21 @@ def batch_cmd(
                         counter += 1
                     used_stems.add(stem)
 
+                    case_input_hash = (
+                        api.get_series_hash(case_files) if kind == 'dicom'
+                        else api.get_file_hash(case_files[0])
+                    )
+
                     # Resume check
                     is_complete, needs_disc, precomputed_seg = False, True, None
                     if resume:
                         is_complete, needs_disc, precomputed_seg = _inspect_case_state(
-                            stem, output_dir, not skip_localization, dual_crop, effective_normalize, existing_rows_by_stem
+                            stem, output_dir, not skip_localization, dual_crop, effective_normalize,
+                            existing_rows_by_stem,
+                            input_hash=case_input_hash,
+                            checkpoint_hash=checkpoint_hash,
+                            attention_reduce=attention_reduce,
+                            contour=contour,
                         )
                     
                     if is_complete:
@@ -1105,6 +1253,7 @@ def batch_cmd(
                             series_uid=uid,
                             progress=lambda frac, msg: click.echo(f"[{frac:4.0%}] {case_name}: {msg}", err=True),
                             use_cache=not no_cache,
+                            cache_results=False,
                             precomputed_seg=precomputed_seg
                         )
                         if non_t2w:
@@ -1159,6 +1308,16 @@ def batch_cmd(
                         )
                         row['attention_grid_path'] = str(png_res['grid'].relative_to(output_dir))
                         row['attention_slices_dir'] = str(Path(png_res['slices_dir']).relative_to(output_dir))
+
+                        _write_case_meta(case_dir, {
+                            'input_hash': case_input_hash,
+                            'checkpoint_hash': checkpoint_hash,
+                            'dual_crop': bool(res.dual_crop),
+                            'localized': res.segmentation_image is not None,
+                            'normalized': bool(res.normalized),
+                            'attention_reduce': attention_reduce,
+                            'contour': bool(contour),
+                        })
                         
                     except api.ModelUnavailableError:
                         raise
@@ -1170,11 +1329,11 @@ def batch_cmd(
                     finally:
                         del res
                     results_rows.append(row)
-                    _write_results_csv(results_rows, results_csv_path)
+                    _flush_csv()
 
                 for skip_name, skip_msg in skipped_series:
                     case_name = f"{label}/{skip_name}"
-                    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", skip_name).strip("._") or "case"
+                    stem = re.sub(r"[^A-Za-z0-9._-]+", "_", case_name).strip("._") or "case"
                     orig_stem = stem
                     counter = 2
                     while stem in used_stems:
@@ -1185,13 +1344,13 @@ def batch_cmd(
                         'case': case_name, 'stem': stem, 'input': " ".join(str(p) for p in paths),
                         'status': 'skipped', 'error': skip_msg,
                     })
-                    _write_results_csv(results_rows, results_csv_path)
+                    _flush_csv()
             finally:
                 shutil.rmtree(tmp_dir, ignore_errors=True)
 
         except api.ModelUnavailableError as e:
             click.echo(f"Fatal error: {e}", err=True)
-            _write_results_csv(results_rows, results_csv_path)
+            _flush_csv()
             click.echo(_format_summary_table(results_rows))
             click.echo(f"Results: {results_csv_path}")
             sys.exit(3)
@@ -1200,7 +1359,7 @@ def batch_cmd(
                 'case': label, 'status': 'failed', 'input': " ".join(str(p) for p in paths),
                 'error': str(e)
             })
-            _write_results_csv(results_rows, results_csv_path)
+            _flush_csv()
             continue
 
     # 4. Finalize

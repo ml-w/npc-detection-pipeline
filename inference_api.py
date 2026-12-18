@@ -27,14 +27,17 @@ quantity ``rAIdiologistInferencer`` writes to ``results.csv``).
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import logging
+import os
 import re
 import shutil
 import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
@@ -127,12 +130,27 @@ class CaseOutcome:
 def pick_device(preferred: str = "auto") -> torch.device:
     """CUDA > MPS > CPU unless ``preferred`` names one explicitly."""
     import torch
-    preferred = (preferred or "auto").lower()
+    preferred = (preferred or "auto").strip().lower()
     if preferred != "auto":
-        if preferred == "cuda" and not torch.cuda.is_available():
-            raise ModelUnavailableError("CUDA was requested but is not available.")
-        if preferred == "mps" and not torch.backends.mps.is_available():
-            raise ModelUnavailableError("MPS was requested but is not available.")
+        if preferred == "cuda" or preferred.startswith("cuda:"):
+            if not torch.cuda.is_available():
+                raise ModelUnavailableError("CUDA was requested but is not available.")
+            if preferred.startswith("cuda:"):
+                idx_str = preferred.split(":", 1)[1]
+                try:
+                    idx = int(idx_str)
+                except ValueError as exc:
+                    raise InputError(f"Invalid CUDA device specifier: '{preferred}'.") from exc
+                if idx < 0:
+                    raise InputError(f"Invalid CUDA device index: {idx}.")
+                device_count = torch.cuda.device_count() if hasattr(torch.cuda, "device_count") else 1
+                if idx >= device_count:
+                    raise ModelUnavailableError(
+                        f"CUDA device '{preferred}' was requested, but only {device_count} device(s) available."
+                    )
+        elif preferred == "mps" or preferred.startswith("mps:"):
+            if not torch.backends.mps.is_available():
+                raise ModelUnavailableError("MPS was requested but is not available.")
         return torch.device(preferred)
     if torch.cuda.is_available():
         return torch.device("cuda")
@@ -182,7 +200,37 @@ def get_series_hash(files: List[Path]) -> str:
 # --------------------------------------------------------------------------------------------------
 # Temp directory cleanup
 # --------------------------------------------------------------------------------------------------
-TEMP_DIR_PREFIXES = ("npc_up_", "npc_scan_", "npc_seg_", "npc_ui_", "npc_batch_")
+TEMP_DIR_PREFIXES = (
+    "npc_up_", "npc_scan_", "npc_seg_", "npc_ui_", "npc_batch_", "npc_report_", "npc_segzip_"
+)
+_PID_MARKER = ".npc_pid"
+MAX_ZIP_FILES = 5000
+MAX_ZIP_BYTES = 4 * 1024 ** 3
+
+
+def _mkdtemp(prefix: str) -> Path:
+    """Create a temp directory stamped with the current PID so concurrent cleanup skips active owners."""
+    d = Path(tempfile.mkdtemp(prefix=prefix))
+    try:
+        (d / _PID_MARKER).write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        pass
+    return d
+
+
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
 
 def clear_all_caches() -> None:
     """Clear all in-process memory caches and the persistent disk cache."""
@@ -204,19 +252,36 @@ def clear_all_caches() -> None:
     logger.info("All caches cleared.")
 
 
+def cleanup_temp_dirs(min_age_seconds: float = 0.0, respect_active_pids: bool = True) -> int:
+    """Remove stale ``npc_*`` directories in the system temp dir.
 
-def cleanup_temp_dirs() -> int:
-    """Remove every ``npc_up_*`` / ``npc_scan_*`` / ``npc_seg_*`` / ``npc_ui_*`` directory in the system temp dir.
-
-    Returns the number of directories removed.  Entries that cannot be removed (e.g. in use) are skipped.
+    Returns the number of directories removed.  Entries that cannot be removed, are owned by a live PID
+    (when ``respect_active_pids=True``), or are younger than ``min_age_seconds`` are skipped.
     """
     root = Path(tempfile.gettempdir())
+    now = time.time()
     removed = 0
     for prefix in TEMP_DIR_PREFIXES:
         for d in root.glob(prefix + "*"):
-            if d.is_dir() and not d.is_symlink():
-                shutil.rmtree(d, ignore_errors=True)
-                removed += not d.exists()
+            if not d.is_dir() or d.is_symlink():
+                continue
+            if min_age_seconds > 0.0:
+                try:
+                    if (now - d.stat().st_mtime) < min_age_seconds:
+                        continue
+                except OSError:
+                    continue
+            if respect_active_pids:
+                pid_file = d / _PID_MARKER
+                if pid_file.is_file():
+                    try:
+                        owner_pid = int(pid_file.read_text(encoding="utf-8").strip())
+                    except (OSError, ValueError):
+                        owner_pid = -1
+                    if _is_pid_alive(owner_pid):
+                        continue
+            shutil.rmtree(d, ignore_errors=True)
+            removed += not d.exists()
     return removed
 
 # --------------------------------------------------------------------------------------------------
@@ -242,40 +307,96 @@ def _is_dicom_file(p: Path) -> bool:
         return False
 
 
+def _max_zip_bytes() -> int:
+    raw = os.environ.get("NPC_MAX_ZIP_BYTES")
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return MAX_ZIP_BYTES
+
+
+def _is_ignored_archive_member(rel_path: str) -> bool:
+    parts = [seg for seg in rel_path.replace("\\", "/").split("/") if seg]
+    return any(seg == "__MACOSX" or (seg.startswith(".") and seg not in (".", "..")) for seg in parts)
+
+
 def _safe_extract(zip_path: Path, dest: Path) -> List[Path]:
     out: List[Path] = []
+    dest.mkdir(parents=True, exist_ok=True)
     dest_resolved = dest.resolve()
-    with zipfile.ZipFile(zip_path) as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            target = (dest / info.filename).resolve()
-            if dest_resolved not in target.parents:       # zip-slip guard
-                raise InputError(f"Unsafe path in zip archive: {info.filename}")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info) as src, open(target, "wb") as dst:
-                shutil.copyfileobj(src, dst)
-            out.append(target)
+    max_bytes = _max_zip_bytes()
+    total_bytes = 0
+    file_count = 0
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                target = (dest / info.filename).resolve()
+                if dest_resolved not in target.parents:       # zip-slip guard (always runs before skip)
+                    raise InputError(f"Unsafe path in zip archive: {info.filename}")
+                if _is_ignored_archive_member(info.filename):
+                    continue
+                file_count += 1
+                if file_count > MAX_ZIP_FILES:
+                    raise InputError(
+                        f"Zip archive '{zip_path.name}' exceeds maximum file limit ({MAX_ZIP_FILES})."
+                    )
+                if info.file_size > max_bytes - total_bytes:
+                    raise InputError(
+                        f"Zip archive '{zip_path.name}' exceeds maximum uncompressed size ({max_bytes} bytes)."
+                    )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info) as src, open(target, "wb") as dst:
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        total_bytes += len(chunk)
+                        if total_bytes > max_bytes:
+                            dst.close()
+                            target.unlink(missing_ok=True)
+                            raise InputError(
+                                f"Zip archive '{zip_path.name}' exceeds maximum uncompressed size ({max_bytes} bytes)."
+                            )
+                        dst.write(chunk)
+                out.append(target)
+    except InputError:
+        raise
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, OSError, RuntimeError, zlib.error) as exc:
+        raise InputError(f"Cannot read zip archive '{zip_path.name}': {exc}") from exc
     return out
 
 
 def _expand(paths: Iterable[Union[str, Path]], scratch: Path) -> List[Path]:
     files: List[Path] = []
+    zip_idx = 0
     for raw in paths:
         p = Path(raw)
         if not p.exists():
             raise InputError(f"File not found: {p}")
         if p.is_dir():
-            files.extend(sorted(q for q in p.rglob("*") if q.is_file() and not q.name.startswith(".")))
+            for q in sorted(p.rglob("*")):
+                if not q.is_file():
+                    continue
+                rel_parts = q.relative_to(p).parts
+                if any(part == "__MACOSX" or part.startswith(".") for part in rel_parts):
+                    continue
+                files.append(q)
         elif p.suffix.lower() == ".zip":
-            files.extend(_safe_extract(p, scratch / f"zip_{len(files)}"))
+            files.extend(_safe_extract(p, scratch / f"zip_{zip_idx}"))
+            zip_idx += 1
         else:
             files.append(p)
     return files
 
 
 def _validate_nifti(path: Path) -> None:
-    """Fail early, with a user-facing message, on empty / corrupt / non-3D NIfTI files."""
+    """Fail early, with a user-facing message, on empty / corrupt / non-3D / multi-component NIfTI files."""
     import SimpleITK as sitk
     if path.stat().st_size == 0:
         raise InputError(f"'{path.name}' is an empty (0-byte) file.")
@@ -284,11 +405,16 @@ def _validate_nifti(path: Path) -> None:
         reader.SetFileName(str(path))
         reader.ReadImageInformation()
         dim, size = reader.GetDimension(), reader.GetSize()
+        n_comp = reader.GetNumberOfComponents()
     except RuntimeError as exc:
         logger.debug("NIfTI header read failed: %s", exc)
         raise InputError(f"'{path.name}' is corrupt or not a readable NIfTI image.") from exc
-    if dim < 3 or size[2] < 2:
+    if dim != 3 or any(s < 2 for s in size):
         raise InputError(f"'{path.name}' is not a 3D volume (dimension={dim}, size={tuple(size)}).")
+    if n_comp != 1:
+        raise InputError(
+            f"'{path.name}' must be a scalar volume (1 component per voxel, got {n_comp})."
+        )
 
 
 def detect_input(paths: Sequence[Union[str, Path]], scratch: Path) -> Tuple[str, List[Path]]:
@@ -419,11 +545,19 @@ def list_dicom_series(paths: Sequence[Union[str, Path]], scratch: Path) -> List[
     # GDCM's series functions take a directory: stage numbered copies, then map each back to its original file.
     staged = _stage_dicom(files, scratch / "series_scan")
     series: List[DicomSeries] = []
-    for uid in sitk.ImageSeriesReader.GetGDCMSeriesIDs(str(staged)):
-        names = sitk.ImageSeriesReader.GetGDCMSeriesFileNames(str(staged), uid)
-        if not names:
+    try:
+        uids = sitk.ImageSeriesReader.GetGDCMSeriesIDs(str(staged))
+    except (RuntimeError, OSError) as exc:
+        raise InputError(f"No readable DICOM series found: {exc}") from exc
+    for uid in uids:
+        try:
+            names = sitk.ImageSeriesReader.GetGDCMSeriesFileNames(str(staged), uid)
+            if not names:
+                continue
+            tags = _dicom_tags(Path(names[0]))
+        except (RuntimeError, OSError) as exc:
+            logger.warning("Skipping unreadable DICOM series %s: %s", uid, exc)
             continue
-        tags = _dicom_tags(Path(names[0]))
         series.append(DicomSeries(
             uid=uid,
             description=tags["description"],
@@ -512,7 +646,18 @@ def _load_real_model(checkpoint: Path, rai_dual_crop_inference: bool = False) ->
     # prefixed ``cnn.``/``rnn.``, so nothing would load (and strict=False hides it). Leave mode 0 first; the
     # checkpoint then restores its own ``_mode`` buffer.
     net.set_mode(3)
-    state = torch.load(str(checkpoint), map_location="cpu")        # never assume the training GPU exists
+    try:
+        state = torch.load(str(checkpoint), map_location="cpu", weights_only=True)
+    except TypeError:
+        state = torch.load(str(checkpoint), map_location="cpu")
+    except Exception as exc:
+        if isinstance(exc, OSError):
+            raise
+        logger.warning(
+            "torch.load(weights_only=True) failed for %s (%s); retrying with weights_only=False.",
+            checkpoint, exc,
+        )
+        state = torch.load(str(checkpoint), map_location="cpu", weights_only=False)
     if isinstance(state, dict) and "state_dict" in state:
         state = state["state_dict"]
     result = net.load_state_dict(state, strict=False)              # same strictness as PMI's inferencer
@@ -522,8 +667,6 @@ def _load_real_model(checkpoint: Path, rai_dual_crop_inference: bool = False) ->
         raise ModelUnavailableError(
             f"Checkpoint {checkpoint} does not match the network: {len(result.missing_keys)} missing keys "
             f"(first: {result.missing_keys[0]}).")
-    if int(net._mode) < 1:
-        net.set_mode(3)
     net.requires_grad_(False)
     return net
 
@@ -577,6 +720,20 @@ def inverse_map_segmentation(mask: np.ndarray, grid: NetworkGrid, reference: "si
     seg.SetDirection(grid.direction)
     return sitk.Resample(seg, reference, sitk.Transform(3, sitk.sitkIdentity), sitk.sitkNearestNeighbor, 0,
                          sitk.sitkUInt8)
+
+
+def resample_segmentation_to_reference(seg_path: Path, reference: "sitk.Image") -> "sitk.Image":
+    """Resample the full uncropped segmentation volume at ``seg_path`` onto ``reference`` (nearest-neighbour)."""
+    import SimpleITK as sitk
+    seg_img = sitk.Cast(sitk.ReadImage(str(seg_path)) > 0, sitk.sitkUInt8)
+    return sitk.Resample(
+        seg_img,
+        reference,
+        sitk.Transform(3, sitk.sitkIdentity),
+        sitk.sitkNearestNeighbor,
+        0,
+        sitk.sitkUInt8,
+    )
 
 
 def _prepare_tensor(nii_path: Path, seg_path: Optional[Path]):
@@ -669,11 +826,11 @@ def _set_preprocess_cache(cache_key: str, nii: Path, seg: Optional[Path], ran_no
         try:
             PREPROCESS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
             tmp = Path(tempfile.mkdtemp(prefix=f".{cache_key[:12]}_", dir=PREPROCESS_CACHE_DIR))
-            nii_name = "normalized" + "".join(Path(nii).suffixes[-2:] if Path(nii).name.endswith(".nii.gz") else [".nii"])
+            nii_name = "normalized" + (".nii.gz" if Path(nii).name.lower().endswith(".nii.gz") else ".nii")
             shutil.copy2(nii, tmp / nii_name)
             seg_name = None
             if seg is not None:
-                seg_name = "segmentation.nii.gz"
+                seg_name = "segmentation" + (".nii.gz" if Path(seg).name.lower().endswith(".nii.gz") else ".nii")
                 shutil.copy2(seg, tmp / seg_name)
             (tmp / "meta.json").write_text(json.dumps(
                 {"nii": nii_name, "seg": seg_name, "ran_norm": bool(ran_norm), "warnings": list(warnings)}),
@@ -698,11 +855,32 @@ def _dir_weights_hash(path: Path) -> str:
     return h.hexdigest()
 
 
+def _stage_nifti_gz(src: Path, dst: Path) -> Path:
+    """Copy ``.nii.gz`` or gzip-compress ``.nii`` into ``dst`` (``*.nii.gz``)."""
+    src = Path(src)
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.name.lower().endswith(".nii.gz"):
+        shutil.copy2(src, dst)
+    else:
+        with open(src, "rb") as fin, gzip.open(dst, "wb") as fout:
+            shutil.copyfileobj(fin, fout)
+    return dst
+
+
 def _real_preprocess(kind: str, files: List[Path], normalize: bool, work: Path, models_dir: Path,
                      warnings: List[str], progress: ProgressFn, *,
                      localize: bool = True, use_cache: bool = True,
-                     precomputed_seg: Optional[Path] = None) -> Tuple[Path, Optional[Path], bool]:
+                     precomputed_seg: Optional[Path] = None,
+                     device: Optional[str] = None) -> Tuple[Path, Optional[Path], bool]:
     """Returns ``(normalised_nifti, segmentation_or_None, normalisation_ran)``.  Unverified without weights."""
+    if kind == "nifti" and not normalize and not localize:
+        warnings.append("Localisation skipped: the input is centre-cropped instead of tumour-centred, "
+                        "which can change the score.")
+        progress(0.4, "Skipping preprocessing")
+        return files[0], None, False
+
+    effective_normalize = (kind == "dicom") or bool(normalize)
     input_hash = get_series_hash(files) if kind == "dicom" else get_file_hash(files[0])
     seg_ckpt_key = models_dir / "checkpoints" / "NPC_segment_T2WFS_v1.0.pt"
     precomputed_hash = (
@@ -711,7 +889,7 @@ def _real_preprocess(kind: str, files: List[Path], normalize: bool, work: Path, 
         else str(precomputed_seg or "")
     )
     cache_key = hashlib.sha256("|".join([
-        PREPROCESS_CACHE_VERSION, kind, input_hash, f"norm={int(bool(normalize))}", f"loc={int(bool(localize))}",
+        PREPROCESS_CACHE_VERSION, kind, input_hash, f"norm={int(effective_normalize)}", f"loc={int(bool(localize))}",
         _dir_weights_hash(models_dir / "Normalization-T2w-fs"), _dir_weights_hash(seg_ckpt_key),
         f"precomputed={precomputed_hash}"
     ]).encode("utf-8")).hexdigest()
@@ -744,12 +922,12 @@ def _real_preprocess(kind: str, files: List[Path], normalize: bool, work: Path, 
     if kind == "dicom":
         _stage_dicom(files, in_dir / INTERNAL_CASE_ID)
     else:
-        shutil.copy2(files[0], in_dir / f"{INTERNAL_CASE_ID}.nii.gz")
+        _stage_nifti_gz(files[0], in_dir / f"{INTERNAL_CASE_ID}.nii.gz")
 
     warnings_new: List[str] = []
     nyul_dir, huang_dir, ran_norm = in_dir, None, False
     with MNTSLogger(str(work / "ui.log"), "npc_ui", verbose=False, keep_file=True, log_level="debug") as mlog:
-        if kind == "dicom" or normalize:
+        if effective_normalize:
             progress(0.15, "Converting / normalising")
             nyul_dir, huang_dir = cli.run_normalize(
                 in_dir, work / "norm", cli._LOCTEXTHIST_ASSETS / "normalization_t2w.yaml",
@@ -759,13 +937,17 @@ def _real_preprocess(kind: str, files: List[Path], normalize: bool, work: Path, 
         seg_path: Optional[Path] = None
         if precomputed_seg is not None and localize:
             progress(0.35, "Using precomputed segmentation")
-            seg_path = work / "precomputed_seg.nii.gz"
-            shutil.copy2(precomputed_seg, seg_path)
+            seg_path = _stage_nifti_gz(Path(precomputed_seg), work / "precomputed_seg.nii.gz")
         elif localize and seg_ckpt.is_file():
             progress(0.35, "Localising tumour")
             from loctexthist.config.loctexthistCFG import NPCSegmentControllerCFG
             cfg = NPCSegmentControllerCFG()
             cfg.run_mode, cfg.models_dir, cfg.sequence = "inference", str(models_dir), "T2WFS"
+            if device is not None:
+                if hasattr(cfg, "device"):
+                    cfg.device = str(device)
+                if hasattr(cfg, "solver_cfg") and hasattr(cfg.solver_cfg, "device"):
+                    cfg.solver_cfg.device = str(device)
             # huang_dir may be None when NIfTI normalisation was skipped; run_localize synthesises a fallback mask.
             seg_dir = cli.run_localize(nyul_dir, huang_dir, work / "seg", cfg, mlog,
                                        models_dir=models_dir, sequence="T2WFS")
@@ -796,12 +978,17 @@ _INFERENCE_CACHE_LOCK = threading.Lock()                # guards the dict only, 
 
 
 def _copy_result(res: InferenceResult) -> InferenceResult:
-    """Independent copy of ``res``: arrays, SimpleITK image and lists are duplicated, so mutating a returned result
-    never alters the cached one, and a cached entry owns compact buffers instead of views into torch / larger arrays."""
+    """Independent copy of ``res``: arrays, SimpleITK images, dicts and lists are duplicated, so mutating a
+    returned result never alters the cached one, and a cached entry owns compact buffers instead of views into
+    torch / larger arrays."""
     seg_image = res.segmentation_image
-    if seg_image is not None:
+    norm_image = res.normalized_image
+    if seg_image is not None or norm_image is not None:
         import SimpleITK as sitk
-        seg_image = sitk.Image(seg_image)
+        if seg_image is not None:
+            seg_image = sitk.Image(seg_image)
+        if norm_image is not None:
+            norm_image = sitk.Image(norm_image)
     return replace(
         res,
         raw_outputs=list(res.raw_outputs),
@@ -810,6 +997,8 @@ def _copy_result(res: InferenceResult) -> InferenceResult:
         attention=None if res.attention is None else res.attention.copy(),
         segmentation=None if res.segmentation is None else res.segmentation.copy(),
         segmentation_image=seg_image,
+        normalized_image=norm_image,
+        dicom_tags=None if res.dicom_tags is None else dict(res.dicom_tags),
     )
 
 
@@ -839,6 +1028,7 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
                 with_attention: bool, device: str, checkpoint, models_dir, case_name: Optional[str],
                 series_uid: Optional[str], progress: ProgressFn,
                 rai_dual_crop_inference: bool = False, use_cache: bool = True,
+                cache_results: bool = True,
                 precomputed_seg: Optional[Path] = None) -> InferenceResult:
     """Score one case. ``files`` is ``[nifti]`` for kind ``"nifti"``, or the input files of one DICOM series for
     kind ``"dicom"``.
@@ -853,7 +1043,7 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
     if kind == "nifti":
         _validate_nifti(files[0])
 
-    tmp_dir = Path(tempfile.mkdtemp(prefix="npc_ui_"))
+    tmp_dir = _mkdtemp(prefix="npc_ui_")
     work = tmp_dir
     import torch
     try:
@@ -878,13 +1068,14 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
             if precomputed_seg is not None and Path(precomputed_seg).is_file()
             else str(precomputed_seg or "")
         )
+        effective_normalize = (kind == "dicom") or bool(normalize)
         cache_key = (
             input_hash, str(dev), get_file_hash(net_check), bool(rai_dual_crop_inference),
-            bool(with_attention), bool(normalize), bool(localize),
+            bool(with_attention), effective_normalize, bool(localize),
             _dir_weights_hash(models_dir / "Normalization-T2w-fs"),
             _dir_weights_hash(seg_ckpt_key), f"precomputed={precomputed_hash}"
         )
-        if use_cache:
+        if use_cache and cache_results:
             cached = _get_inference_cache(cache_key)             # before preprocessing and before _INFER_LOCK
             if cached is not None:
                 cached.case_id = name                            # same content may be uploaded under another file name
@@ -894,7 +1085,8 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
                 return cached
         nii, seg_path, ran_norm = _real_preprocess(
             kind, files, normalize, work, models_dir, warnings, progress,
-            localize=localize, use_cache=use_cache, precomputed_seg=precomputed_seg)
+            localize=localize, use_cache=use_cache, precomputed_seg=precomputed_seg,
+            device=str(dev))
 
         progress(0.5, "Loading model")
         net = load_model(dev, checkpoint, rai_dual_crop_inference)
@@ -907,7 +1099,7 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
         with _INFER_LOCK:
             try:
                 out, attention = _forward(net, tensor, with_attention)
-            except RuntimeError as exc:
+            except (RuntimeError, NotImplementedError) as exc:
                 # Some ops are missing on MPS; retry on CPU once instead of failing the user.
                 if dev.type != "mps":
                     raise
@@ -921,10 +1113,13 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
         volume = tensor[0, 0, :, :, 1:].cpu().numpy().astype(np.float32) if with_attention else None
         segmentation = seg_full[:, :, 1:] if (with_attention and seg_full is not None) else None   # same slice drop as volume
         segmentation_image = None
-        if seg_full is not None:                    # full 25-slice mask: the dropped first slice is kept here
+        if seg_path is not None or seg_full is not None:
             if reference is None:
                 reference = sitk.ReadImage(str(files[0]))
-            segmentation_image = inverse_map_segmentation(seg_full, net_grid, reference)
+            if seg_path is not None:
+                segmentation_image = resample_segmentation_to_reference(seg_path, reference)
+            else:
+                segmentation_image = inverse_map_segmentation(seg_full, net_grid, reference)
         progress(1.0, "Done")
         result = InferenceResult(
             case_id=name, score=score, decision=score >= DECISION_THRESHOLD,
@@ -937,7 +1132,7 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
             dual_crop=bool(getattr(net, '_dual_view_inference_enabled', lambda: False)()),
         )
         # Keyed by the requested device: a result that fell back from MPS to CPU is also served to later MPS requests.
-        if use_cache:
+        if use_cache and cache_results:
             _set_inference_cache(cache_key, result)
         return result
     finally:
@@ -958,6 +1153,7 @@ def run_inference(
     series_uid: Optional[str] = None,
     progress: Optional[ProgressFn] = None,
     use_cache: bool = True,
+    cache_results: bool = True,
     precomputed_seg: Optional[Path] = None,
 ) -> InferenceResult:
     """Score one case.
@@ -975,7 +1171,7 @@ def run_inference(
         series_uid: DICOM only.  UID of the series to score (from :func:`list_dicom_series`).  Required when the
             upload holds several series (:class:`InputError` otherwise); ignored for NIfTI.
     """
-    tmp_dir = Path(tempfile.mkdtemp(prefix="npc_ui_"))
+    tmp_dir = _mkdtemp(prefix="npc_ui_")
     try:
         kind, files = detect_input(paths, tmp_dir / "expand")
         if kind == "nifti" and len(files) > 1:
@@ -986,7 +1182,8 @@ def run_inference(
                            with_attention=with_attention, device=device,
                            checkpoint=checkpoint, models_dir=models_dir, case_name=case_name,
                            series_uid=series_uid, progress=progress or (lambda f, m: None),
-                           use_cache=use_cache, precomputed_seg=precomputed_seg)
+                           use_cache=use_cache, cache_results=cache_results,
+                           precomputed_seg=precomputed_seg)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -1006,6 +1203,7 @@ def run_inference_batch(
     include_non_t2w_fs: bool = False,
     progress: Optional[ProgressFn] = None,
     use_cache: bool = True,
+    cache_results: bool = True,
     precomputed_seg: Optional[Path] = None,
 ) -> List[CaseOutcome]:
     """Score every case in ``paths``: one case per NIfTI file, or one DICOM series.
@@ -1016,7 +1214,7 @@ def run_inference_batch(
     """
     report: ProgressFn = progress or (lambda f, m: None)
     outcomes: List[CaseOutcome] = []
-    tmp_dir = Path(tempfile.mkdtemp(prefix="npc_batch_"))
+    tmp_dir = _mkdtemp(prefix="npc_batch_")
     try:
         kind, files = detect_input(paths, tmp_dir / "expand")
         skipped: List[CaseOutcome] = []
@@ -1053,7 +1251,7 @@ def run_inference_batch(
                                   with_attention=with_attention,
                                   device=device, checkpoint=checkpoint, models_dir=models_dir, case_name=None,
                                   series_uid=uid, progress=case_progress, use_cache=use_cache,
-                                  precomputed_seg=precomputed_seg)
+                                  cache_results=cache_results, precomputed_seg=precomputed_seg)
                 if non_t2w:
                     res = replace(res, warnings=list(res.warnings) + [
                         "This series was not identified as T2w-fs; the model is trained on T2w-fs images, so "

@@ -1,6 +1,8 @@
+import logging
 import pprint
+from contextlib import nullcontext
 from pathlib import Path
-from typing import Union
+from typing import Optional, Union
 
 import SimpleITK as sitk
 import numpy as np
@@ -11,30 +13,42 @@ from pytorch_med_imaging.utils.post_proc_segment import edge_smoothing, keep_n_l
 
 __all__ = ['seg_post_main', 'grow_segmentation', 'np_specific_postproc', 'resample_pairs']
 
+
+def _get_logger_ctx(logger: Optional[logging.Logger] = None):
+    if logger is not None and hasattr(logger, 'info'):
+        return nullcontext(logger)
+    glog = getattr(MNTSLogger, 'global_logger', None)
+    if glog is not None and hasattr(glog, 'info'):
+        return nullcontext(glog)
+    return nullcontext(logging.getLogger('img_proc'))
+
+
 def seg_post_main(in_dir: Path,
-                  out_dir: Path) -> None:
+                  out_dir: Path,
+                  logger: Optional[logging.Logger] = None) -> None:
     r"""Post processing segmentation"""
-    with MNTSLogger('pipeline.log', 'img_proc') as logger:
-        logger.info("{:-^80}".format(" Post processing segmentation "))
+    with _get_logger_ctx(logger) as log:
+        log.info("{:-^80}".format(" Post processing segmentation "))
         in_dir = Path(in_dir)
         out_dir = Path(out_dir)
         source = list(Path(in_dir).glob("*.nii.gz")) + list(Path(in_dir).glob("*.nii"))
 
-        logger.debug(f"source file list: \n{pprint.pformat([str(x) for x in source])}")
+        log.debug(f"source file list: \n{pprint.pformat([str(x) for x in source])}")
 
         for s in source:
-            logger.info(f"processing: {str(s)}")
+            log.info(f"processing: {str(s)}")
             in_im = sitk.Cast(sitk.ReadImage(str(s)), sitk.sitkUInt8)
             out_im = edge_smoothing(in_im, 1)
             out_im = keep_n_largest_connected_body(out_im, 1)
             out_im = remove_small_island_2d(out_im, 15) # the vol_thres won't count thickness
             out_im = np_specific_postproc(out_im)
             out_fname = out_dir.joinpath(s.name)
-            logger.info(f"writing to: {str(out_fname)}")
+            log.info(f"writing to: {str(out_fname)}")
             sitk.WriteImage(out_im, str(out_fname))
 
 
-def grow_segmentation(input_segment: Union[Path, str]) -> None:
+def grow_segmentation(input_segment: Union[Path, str],
+                      logger: Optional[logging.Logger] = None) -> None:
     """Grows the segmentation using `sitk.BinaryDilate` with a specified kernel size.
 
     This function applies a binary dilation operation on a segmentation image or all
@@ -46,28 +60,29 @@ def grow_segmentation(input_segment: Union[Path, str]) -> None:
         input_segment (Union[Path, str]):
             The path to a single segmentation file or a directory containing segmentation
             files. Accepts both `Path` objects and strings representing the path.
-
-    .. note::
-            This function logs its progress to 'pipeline.log' using the `MNTSLogger` class.
+        logger (Optional[logging.Logger]):
+            Optional logger instance; falls back to global MNTSLogger or stdlib logger.
 
     Raises:
         FileNotFoundError: If the provided `input_segment` path does not exist.
         IOError: If there is an error reading or writing the segmentation files.
     """
-    with MNTSLogger('pipeline.log', 'img_proc') as logger:
+    with _get_logger_ctx(logger) as log:
         input_seg_dir = Path(input_segment)
         if input_seg_dir.is_file():
-            input_seg_dir = [str(input_seg_dir)]
+            files = [input_seg_dir]
         elif input_seg_dir.is_dir():
-            input_seg_dir = list(input_seg_dir.iterdir())
+            files = list(input_seg_dir.iterdir())
         else:
-            logger.error("Something's wrong, the path don't exist")
+            raise FileNotFoundError(f"Segmentation path does not exist: {input_seg_dir}")
 
-        for f in input_seg_dir:
+        for f in files:
             # Process only nii files
+            if not f.is_file():
+                continue
             if f.suffix.find('nii') < 0 and f.suffix.find('gz') < 0:
                 continue
-            logger.info(f"Growing segmentation: {str(f)}")
+            log.info(f"Growing segmentation: {str(f)}")
             seg = sitk.Cast(sitk.ReadImage(str(f)), sitk.sitkUInt8)
             seg_out = sitk.BinaryDilate(seg, [5, 5, 2])
             sitk.WriteImage(seg_out, str(f))
@@ -187,21 +202,21 @@ def np_specific_postproc(in_im: sitk.Image) -> sitk.Image:
 
 
 def resample_pairs(src_dir: Union[str, Path], target_dir: Union[str, Path], output_dir: Union[str, Path],
-                   id_globber: str=None) -> None:
+                   id_globber: str = None, logger: Optional[logging.Logger] = None) -> None:
     r"""Resample the segmentation in the `src_dir` into the image with the same spatial size as the original
     image in the `target_dir`, """
-    with MNTSLogger('pipeline.log', 'img_proc') as logger:
-        logger.info("{:-^80}".format(" Resampling prediction to orginal space "))
+    with _get_logger_ctx(logger) as log:
+        log.info("{:-^80}".format(" Resampling prediction to orginal space "))
         src_dir = Path(src_dir)
         target_dir = Path(target_dir)
         output_dir = Path(output_dir)
         if not output_dir.is_dir():
-            output_dir.mkdir(exist_ok=False)
+            output_dir.mkdir(parents=True, exist_ok=True)
 
         # If id_globber is specified, use the ID globbed to pair the images
-        if not id_globber is None:
-            logger.error("Resampling with id_globber has not been implemented.")
-            raise NotImplementedError("Matching files using `ig_globber` is not implemented.")
+        if id_globber is not None:
+            log.error("Resampling with id_globber has not been implemented.")
+            raise NotImplementedError("Matching files using `id_globber` is not implemented.")
         else: # Otherwise, require exact match of file names
             src_nii_files = {p.name: p for p in src_dir.glob('*.nii.gz')}
             tar_nii_files = {p.name: p for p in target_dir.glob('*.nii.gz')}
@@ -209,21 +224,26 @@ def resample_pairs(src_dir: Union[str, Path], target_dir: Union[str, Path], outp
             # Find the overlap in file names
             overlap_files = list(set(src_nii_files.keys()).intersection(tar_nii_files.keys()))
             overlap_files.sort()
-            logger.debug(f"Overlapping files: {overlap_files}")
+            log.debug(f"Overlapping files: {overlap_files}")
             
-            # Resample the images
+            # Resample the images with nearest-neighbour to preserve discrete mask labels
             for fname in overlap_files:
-                logger.debug(f"Resampling: {fname = }")
+                log.debug(f"Resampling: {fname = }")
                 src_path = src_nii_files[fname]
                 tar_path = tar_nii_files[fname]
                 
-                src_image = sitk.ReadImage(str(src_path))  # Read the source image
-                tar_image = sitk.ReadImage(str(tar_path))  # Read the target image
+                src_image = sitk.ReadImage(str(src_path))
+                tar_image = sitk.ReadImage(str(tar_path))
                 
-                # Perform resampling
-                resampled_image = sitk.Resample(src_image, referenceImage=tar_image)
+                resampled_image = sitk.Resample(
+                    src_image,
+                    tar_image,
+                    sitk.Transform(3, sitk.sitkIdentity),
+                    sitk.sitkNearestNeighbor,
+                    0,
+                    src_image.GetPixelID(),
+                )
                 
-                # Save the resampled image
                 outname = output_dir / fname
-                logger.info(f"Writing to: {outname}")
+                log.info(f"Writing to: {outname}")
                 sitk.WriteImage(resampled_image, str(outname))

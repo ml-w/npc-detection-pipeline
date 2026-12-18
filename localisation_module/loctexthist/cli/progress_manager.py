@@ -68,6 +68,7 @@ class ProgressStateManager:
     STEP_OUTPUT_DIRS = {
         'normalization_completed': 'Norm_output',
         'coarse_segmentation_completed': 'Coarse_output',
+        'segmentation_growth_completed': 'Growth_output',
         'fine_segmentation_completed': 'Fine_output',
         'post_processing_completed': 'PostProcessed_output'
     }
