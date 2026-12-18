@@ -32,6 +32,8 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 _VIEWER_DIR = HERE.parent / "discrimination_module" / "ui" / "results_viewer"
 if str(_VIEWER_DIR) not in sys.path:
     sys.path.insert(0, str(_VIEWER_DIR))
@@ -51,6 +53,17 @@ from inference_api import (  # noqa: E402
     run_inference_batch,
 )
 from visualization import apply_jet_colormap, draw_contour  # noqa: E402
+
+try:
+    from pacs_series_server import clear_pacs_store, register_pacs_case  # noqa: E402
+except ImportError:
+    clear_pacs_store = None
+    register_pacs_case = None
+
+try:
+    from pacs_viewer import render_pacs_viewer  # noqa: E402
+except ImportError:
+    render_pacs_viewer = None
 
 # accept_multiple_files="directory" (folder upload) exists since Streamlit 1.49.0; older versions raise a TypeError.
 _FOLDER_UPLOAD_OK = Version(st.__version__) >= Version("1.49.0")
@@ -925,12 +938,10 @@ def _flip_theme() -> None:
 
 
 # ============================================================================================================
-# Viewer (Task 2 integration point)
+# Viewer (PACS client-memory component + legacy static fallback)
 # ============================================================================================================
-@st.fragment
-def render_viewer(res, rid: str) -> None:
-    """Self-attention viewer fragment. Task 2 drops the PACS client-memory volume viewer in here."""
-    st.markdown('<div class="npc-section">Self-attention viewer</div>', unsafe_allow_html=True)
+def _render_legacy_viewer(res, rid: str) -> None:
+    """Legacy server-rendered slice/grid viewer used only if the PACS series server is unavailable."""
     vol, attn, seg = res.volume, res.attention, res.segmentation
     n_slices, n_layers = vol.shape[-1], attn.shape[0]
     seg_slices = np.flatnonzero(seg.any(axis=(0, 1))) if seg is not None else np.array([], dtype=int)
@@ -990,6 +1001,21 @@ def render_viewer(res, rid: str) -> None:
         st.error(f"Cannot render: {exc}")
 
 
+@st.fragment
+def render_viewer(res, rid: str) -> None:
+    """Render the PACS client-memory volume & self-attention viewer (with legacy fallback)."""
+    st.markdown('<div class="npc-section">Self-attention viewer</div>', unsafe_allow_html=True)
+    if register_pacs_case is not None and render_pacs_viewer is not None:
+        manifest = register_pacs_case(rid, res)
+        render_pacs_viewer(
+            manifest,
+            theme=st.session_state.get("theme", "dark"),
+            key=f"pacs_{rid}",
+        )
+        return
+    _render_legacy_viewer(res, rid)
+
+
 # ============================================================================================================
 # Main Streamlit page
 # ============================================================================================================
@@ -1023,6 +1049,8 @@ def _render_header(has_outcomes: bool) -> None:
                     st.cache_data.clear()
                     st.cache_resource.clear()
                     clear_all_caches()
+                    if clear_pacs_store is not None:
+                        clear_pacs_store()
                     n_removed = cleanup_temp_dirs()
                     _clear_case_state(clear_scan=True)
                     st.session_state["cleanup"].dirs.clear()

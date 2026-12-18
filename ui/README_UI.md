@@ -5,7 +5,7 @@ Two front-ends over one shared module, `inference_api.py`.
 | App | What it shows |
 |-----|---------------|
 | `app_gradio.py` | Quick score UI: upload -> malignancy probability (`%`), decision, and runtime/warnings |
-| `app_streamlit.py` | Clinical-style PACS viewer (dark-first default with Light toggle, no sidebar): inline normalisation controls, batch KPIs + clickable summary table + CSV export, enriched result card (lesion volume in cm³, DICOM metadata, 40–60% borderline zone cue), lazy NIfTI/PDF/ZIP exports, and slice/grid browser with self-attention overlay and tumour outline. Run from `ui/` so `.streamlit/config.toml` is used |
+| `app_streamlit.py` | Clinical-style PACS viewer (dark-first default with Light toggle, no sidebar): inline normalisation controls, batch KPIs + clickable summary table + CSV export, enriched result card (lesion volume in cm³, DICOM metadata, 40–60% borderline zone cue), lazy NIfTI/PDF/ZIP exports, and a 60 fps client-memory PACS volume & attention viewer (`ui/pacs_viewer/`). Run from `ui/` so `.streamlit/config.toml` is used |
 
 Input is auto-detected: one or more NIfTI files (each file is one case), or a DICOM series (files, folder or `.zip`).
 DICOM is always converted and Nyul-normalised (shown as a read-only badge once detected). For NIfTI, the inline
@@ -35,8 +35,18 @@ a new run clears previous results so stale patient outputs never stay visible.
   surfaces, `#EEF0F6` primary text, `#6C5EC2` accent) for reading-room contrast and native widget styling.
 * **Light / Dark toggle** - located in the top-right utility bar (persists across reloads via `?theme=light`).
 * **Clear caches** - located next to the theme toggle as a confirmation popover (`Clear caches` -> `Confirm clear`).
-  Clears Streamlit caches, in-memory model/inference/hash caches, the disk preprocessing cache, active upload/scan
+  Clears Streamlit caches, in-memory model/inference/hash/PACS series caches, the disk preprocessing cache, active upload/scan
   state, and leftover `npc_*` temp directories.
+
+## PACS Client-Memory Heatmap Viewer (`ui/pacs_viewer/`)
+
+The Streamlit self-attention viewer uses a self-contained HTML5 Canvas2D component (`ui/pacs_viewer/index.html` + `ui/pacs_viewer/__init__.py`) backed by `pacs_series_server.py`:
+
+* **Lazy on-demand loading & client RAM cache** - Registers the volume (`16-bit` MRI, attention modes/heads, binary tumour mask) as individually addressable axial slices over same-origin Streamlit `/media/` endpoints. Opening a case loads the initial slice immediately and prefetches neighboring slices outward in idle time (max 2 concurrent fetches). Attention layers (`Mean`, `Max`, or individual `Head k`) are fetched lazily on demand when selected and kept in client browser memory (`Map`) for instant toggle-back.
+* **Strict memory disposal** - Switching cases, unloading/reloading the tab (`beforeunload` / `pagehide`), or clicking **Clear caches -> Confirm clear** aborts in-flight requests and releases cached slice buffers immediately.
+* **Zero-rerun 60 fps Canvas2D compositing** - Slice scrubbing, 16-bit Window/Level adjustment (presets + direct canvas click-drag: horizontal = width, vertical = level, double-click = reset), colormaps (**Turbo**, **Inferno**, **JET**), dual thresholds, opacity, tumour contour colour/thickness (`Cyan` / `White` / `Yellow`, `1–3 px`), **Side-by-Side** / **Overlay** / clickable **Grid (All)** views, and **Cine** playback (`4` / `8` / `12 fps`) all run locally in the browser with zero Python server reruns.
+* **Controls & shortcuts** - Mouse wheel over the viewport steps slices ±1; integrated cache/tumour tick strip lets you jump directly to any slice. When focused: `←`/`→` or `↑`/`↓` (slice), `Space` (cine play/pause), `A` (toggle attention), `S` (toggle tumour contour), `G` (cycle view mode), `T` (peak tumour slice), `P` (peak attention slice), `R` (reset W/L).
+* **100% offline hospital compliance** - `ui/pacs_viewer/index.html` is pure vanilla HTML, CSS, and ES6 JavaScript with zero external CDN requests, designed for air-gapped clinical intranets.
 
 ## Setup (dedicated venv; the repo's own requirements are untouched)
 
@@ -114,8 +124,7 @@ The **Advanced** expander in the Streamlit app holds:
 
 * Score = `sigmoid(out[:, 0])`. The network emits 3 channels (fused logit, RNN confidence, RNN-only logit).
 * Device: CUDA > MPS > CPU.
-* Streamlit reuses `apply_jet_colormap` and `draw_contour` from `discrimination_module/ui/results_viewer`; windowing
-  and blending are done in `app_streamlit.py` (vectorised, cached).
+* Streamlit's primary viewer performs 16-bit windowing, colormap LUT blending (`Turbo` / `Inferno` / `JET`), and morphological tumour contour drawing client-side in `ui/pacs_viewer/index.html` (with `apply_jet_colormap` and `draw_contour` from `discrimination_module/ui/results_viewer` retained for legacy fallback).
 * Attention colours: per case, min-max scaled, thresholded, then JET (blue = low, red = high). The mapping never
   depends on the score.
 * Tumour outline: `InferenceResult.segmentation` is the localisation mask after the same resample / crop as the
