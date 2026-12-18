@@ -19,7 +19,7 @@ import tempfile
 import uuid
 import zipfile
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -403,6 +403,62 @@ h1, h2, h3, h4 {
   margin-top: 4px;
 }
 .npc-dl-gap { height: 12px; }
+.npc-pacs-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 8px 0;
+}
+.npc-pacs-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 500;
+  border: 1px solid var(--npc-line);
+  background: var(--npc-surface-2);
+  color: var(--npc-muted);
+}
+.npc-pacs-pill.proto {
+  font-family: 'IBM Plex Mono', monospace;
+  color: var(--npc-ink);
+}
+.npc-pacs-pill.rw {
+  color: var(--npc-accent-ink);
+}
+.npc-pacs-pill.ok {
+  color: var(--npc-neg);
+  background: var(--npc-neg-bg);
+  border-color: transparent;
+}
+.npc-pacs-pill.err {
+  color: var(--npc-pos);
+  background: var(--npc-pos-bg);
+  border-color: transparent;
+}
+.npc-pacs-preview {
+  font-family: 'IBM Plex Mono', monospace;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  background: var(--npc-surface-2);
+  border: 1px solid var(--npc-line);
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: var(--npc-ink);
+  white-space: pre-wrap;
+  margin: 6px 0 10px 0;
+}
+.npc-pacs-lock {
+  font-size: 0.8rem;
+  color: var(--npc-muted);
+  background: var(--npc-surface-2);
+  border: 1px solid var(--npc-line);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin: 6px 0 8px 0;
+}
 [data-testid="stDataFrame"] { font-variant-numeric: tabular-nums; }
 [data-testid="stImage"] img { border: 1px solid var(--npc-line); border-radius: 8px; }
 </style>
@@ -476,6 +532,10 @@ button[kind="primary"] {
   color: var(--npc-ink) !important;
 }
 [data-testid="stAlert"] { background: var(--npc-surface) !important; }
+.npc-pacs-pill.ok { color: var(--npc-neg) !important; background: var(--npc-neg-bg) !important; }
+.npc-pacs-pill.err { color: var(--npc-pos) !important; background: var(--npc-pos-bg) !important; }
+.npc-pacs-pill.rw { color: var(--npc-accent-ink) !important; }
+.npc-pacs-lock { color: var(--npc-muted) !important; }
 </style>
 """
 
@@ -765,7 +825,7 @@ def _prune_scan_dirs(scan: Optional[dict]) -> None:
     if not scan:
         return
     cleanup = st.session_state.get("cleanup")
-    for field in ("up_dir", "scan_dir"):
+    for field in ("up_dir", "scan_dir", "pacs_dir"):
         d = scan.get(field)
         if isinstance(d, Path):
             if cleanup is not None and d in cleanup.dirs:
@@ -774,12 +834,257 @@ def _prune_scan_dirs(scan: Optional[dict]) -> None:
                 shutil.rmtree(d, ignore_errors=True)
 
 
+def _prune_pacs_source() -> None:
+    """Clear active PACS source metadata and delete any ephemeral pulled DICOM temp dir."""
+    src = st.session_state.pop("pacs_source", None)
+    if not isinstance(src, dict):
+        return
+    d = src.get("dicom_dir")
+    if not d:
+        return
+    p = Path(d)
+    cleanup = st.session_state.get("cleanup")
+    if cleanup is not None and p in cleanup.dirs:
+        cleanup.dirs.remove(p)
+    if p.exists():
+        shutil.rmtree(p, ignore_errors=True)
+
+
 def _clear_case_state(clear_scan: bool = True) -> None:
     """Clear inference outcomes, errors, download readiness flags, and optionally the active scan."""
-    for key in ("outcomes", "error", "run_id", "nifti_ready", "report_ready", "zip_ready"):
+    for key in (
+        "outcomes",
+        "error",
+        "run_id",
+        "nifti_ready",
+        "report_ready",
+        "zip_ready",
+        "dicom_zip_cache",
+        "pacs_push_status",
+        "last_run_series_uid",
+    ):
         st.session_state.pop(key, None)
     if clear_scan:
         _prune_scan_dirs(st.session_state.pop("scan", None))
+        _prune_pacs_source()
+
+
+# ============================================================================================================
+# PACS integration helpers (lazy / optional import so UI works standalone too)
+# ============================================================================================================
+def _pacs_available() -> bool:
+    """Return True when the optional ``pacs`` package (config + adapters) is importable."""
+    try:
+        from pacs.adapters import create_pacs_client  # noqa: F401
+        from pacs.config import load_pacs_profiles  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def _pacs_series_label(s: Any) -> str:
+    """Format a PACS ``SeriesSummary`` for series selection dropdowns."""
+    num = str(getattr(s, "series_number", "") or "").strip()
+    desc = (
+        getattr(s, "series_description", "")
+        or getattr(s, "protocol_name", "")
+        or "(no description)"
+    ).strip()
+    mod = str(getattr(s, "modality", "") or "").strip()
+    n_inst = getattr(s, "num_instances", None)
+    parts: List[str] = []
+    if num:
+        parts.append(f"#{num}")
+    parts.append(desc)
+    if mod:
+        parts.append(mod)
+    if n_inst is not None:
+        count = int(n_inst)
+        parts.append(f"{count} {'instance' if count == 1 else 'instances'}")
+    label = " · ".join(parts)
+    return f"{label} (T2w-fs)" if getattr(s, "is_t2w_fs", False) else label
+
+
+def _pacs_series_tag_preview(
+    series_prefix: str = "AI NPC Research",
+    *,
+    include_pdf: bool = True,
+    include_sc: bool = True,
+    include_seg: bool = True,
+) -> List[str]:
+    """Return the exact DICOM SeriesDescriptions that will be generated for selected artifacts."""
+    prefix = (series_prefix or "AI NPC Research").strip()
+    tags: List[str] = []
+    if include_pdf:
+        tags.append(f"{prefix} - Screening Report (PDF)")
+    if include_sc:
+        tags.append(f"{prefix} - Self-Attention Map (SC)")
+    if include_seg:
+        tags.append(f"{prefix} - Tumour Mask (SEG)")
+    return tags
+
+
+def _can_push_to_pacs(profile: Any, confirmed: bool) -> Tuple[bool, Optional[str]]:
+    """Enforce profile ``allow_push`` and explicit user confirmation before DICOM write-back."""
+    if profile is None:
+        return False, "Select a target PACS profile."
+    name = str(getattr(profile, "name", "unknown"))
+    if not getattr(profile, "allow_push", False):
+        return (
+            False,
+            f"Push disabled for profile '{name}' (set allow_push: true in your local PACS config to enable)",
+        )
+    if not confirmed:
+        return False, f"Confirm pushing these AI-research DICOM series to {name} before continuing."
+    return True, None
+
+
+def _collect_source_dicom_files(
+    res: Any,
+    scan: Optional[dict] = None,
+    pacs_source: Optional[dict] = None,
+    selected_series_uid: Optional[str] = None,
+) -> List[Path]:
+    """Resolve existing source DICOM slice paths for an inference result, or ``[]`` for non-DICOM cases."""
+    if getattr(res, "input_kind", None) != "dicom":
+        return []
+    if pacs_source and pacs_source.get("dicom_files"):
+        pacs_paths = [Path(p) for p in pacs_source["dicom_files"] if Path(p).is_file()]
+        if pacs_paths:
+            return pacs_paths
+    if not scan:
+        return []
+    series_list = scan.get("series") or []
+    if series_list:
+        chosen = None
+        if selected_series_uid:
+            chosen = next((s for s in series_list if getattr(s, "uid", None) == selected_series_uid), None)
+        if chosen is None and len(series_list) == 1:
+            chosen = series_list[0]
+        if chosen is None:
+            tags = getattr(res, "dicom_tags", None) or {}
+            desc = str(tags.get("description", "") or "").strip()
+            snum = str(tags.get("series_number", "") or "").strip()
+            if desc or snum:
+                chosen = next(
+                    (
+                        s
+                        for s in series_list
+                        if (not desc or getattr(s, "description", "") == desc)
+                        and (not snum or str(getattr(s, "series_number", "")) == snum)
+                    ),
+                    None,
+                )
+            if chosen is None:
+                chosen = next((s for s in series_list if getattr(s, "is_t2w_fs", False)), series_list[0])
+        return [Path(p) for p in getattr(chosen, "files", []) if Path(p).is_file()]
+    return [
+        Path(p)
+        for p in (scan.get("paths") or [])
+        if Path(p).is_file() and not Path(p).name.lower().endswith((".nii", ".nii.gz", ".zip"))
+    ]
+
+
+def _flatten_exported_dicoms(exported: Any) -> List[Tuple[str, Path]]:
+    """Normalize ``export_result_to_dicom_dir`` output into ``(category, Path)`` pairs."""
+    items: List[Tuple[str, Path]] = []
+    if isinstance(exported, dict):
+        for category, paths in exported.items():
+            for p in paths or ():
+                path = Path(p)
+                if path.is_file():
+                    items.append((str(category), path))
+    elif exported:
+        for p in exported:
+            path = Path(p)
+            if path.is_file():
+                items.append(("dicom", path))
+    return items
+
+
+def _build_dicom_zip_bytes(
+    res: Any,
+    source_dicoms: Sequence[Path],
+    *,
+    pdf_bytes: Optional[bytes] = None,
+    include_pdf: bool = True,
+    include_sc: bool = True,
+    include_seg: bool = True,
+    series_prefix: str = "AI NPC Research",
+    colormap: str = "turbo",
+    export_fn=None,
+) -> bytes:
+    """Export DICOM secondary outputs into an ephemeral directory and return a ZIP archive as bytes."""
+    if export_fn is None:
+        from pacs.dicom_export import export_result_to_dicom_dir as export_fn
+
+    src_list = [Path(p) for p in source_dicoms]
+    buf = io.BytesIO()
+    with tempfile.TemporaryDirectory(prefix="npc_dcmzip_") as tmp:
+        exported = export_fn(
+            res,
+            src_list,
+            Path(tmp),
+            pdf_bytes=pdf_bytes,
+            include_pdf=include_pdf,
+            include_sc=include_sc,
+            include_seg=include_seg,
+            series_prefix=series_prefix,
+            colormap=colormap,
+        )
+        entries = _flatten_exported_dicoms(exported)
+        if not entries:
+            raise RuntimeError("No DICOM artifacts were generated for the selected options.")
+        used_names: set[str] = set()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for idx, (category, path) in enumerate(entries, start=1):
+                safe_cat = _safe_filename(category, fallback="dicom")
+                safe_name = _safe_filename(path.name, fallback=f"instance_{idx}.dcm")
+                arcname = f"{safe_cat}/{safe_name}"
+                if arcname in used_names:
+                    arcname = f"{safe_cat}/{idx:03d}_{safe_name}"
+                used_names.add(arcname)
+                zf.write(path, arcname=arcname)
+    return buf.getvalue()
+
+
+def _stage_pacs_pull(pull_res: Any, profile_name: str) -> dict:
+    """Register pulled ephemeral DICOM files into the active case scan and cleanup tracker."""
+    _prune_pacs_source()
+    _prune_scan_dirs(st.session_state.get("scan"))
+    _clear_case_state(clear_scan=False)
+
+    ephemeral = bool(getattr(pull_res, "ephemeral", True))
+    raw_dir = getattr(pull_res, "dicom_dir", None)
+    dicom_dir = Path(raw_dir) if (ephemeral and raw_dir) else None
+    files = [str(Path(p)) for p in (getattr(pull_res, "files", None) or [])]
+
+    st.session_state["pacs_source"] = {
+        "profile": profile_name,
+        "study_uid": str(getattr(pull_res, "study_instance_uid", "") or ""),
+        "series_uid": str(getattr(pull_res, "series_instance_uid", "") or ""),
+        "dicom_dir": dicom_dir,
+        "dicom_files": files,
+    }
+    scan = {
+        "key": (
+            "pacs",
+            profile_name,
+            st.session_state["pacs_source"]["study_uid"],
+            st.session_state["pacs_source"]["series_uid"],
+        ),
+        "paths": files,
+        "pacs_dir": dicom_dir,
+        **_analyse_paths(files),
+    }
+    st.session_state["scan"] = scan
+    cleanup = st.session_state.get("cleanup")
+    if cleanup is not None:
+        if dicom_dir is not None:
+            cleanup.dirs.append(dicom_dir)
+        if isinstance(scan.get("scan_dir"), Path):
+            cleanup.dirs.append(scan["scan_dir"])
+    return scan
 
 
 def _scan_uploads(files) -> dict:
@@ -1053,6 +1358,15 @@ def _render_header(has_outcomes: bool) -> None:
                         clear_pacs_store()
                     n_removed = cleanup_temp_dirs()
                     _clear_case_state(clear_scan=True)
+                    for pacs_key in (
+                        "pacs_echo",
+                        "pacs_studies",
+                        "pacs_series_cache",
+                        "pacs_selected_study_uid",
+                        "pacs_prev_study_row",
+                        "pacs_active_profile",
+                    ):
+                        st.session_state.pop(pacs_key, None)
                     st.session_state["cleanup"].dirs.clear()
                     st.session_state["uploader_nonce"] = st.session_state.get("uploader_nonce", 0) + 1
                     st.session_state["pending_toast"] = f"All caches cleared ({n_removed} temp dir(s) removed)."
@@ -1149,9 +1463,207 @@ def _render_batch_panel(outcomes: List[CaseOutcome], run_id: str) -> int:
     return int(sel)
 
 
+def _render_pacs_export_popover(res, rid: str, source_dicoms: List[Path]) -> None:
+    """Explicit opt-in DICOM export (local ZIP dry-run) and PACS C-STORE/STOW-RS write-back popover."""
+    from pacs.adapters import create_pacs_client
+    from pacs.config import load_pacs_profiles
+    from pacs.dicom_export import export_result_to_dicom_dir
+
+    with st.popover("DICOM / PACS", icon=":material/cloud_upload:", use_container_width=True):
+        try:
+            profiles = load_pacs_profiles(include_mock=True)
+        except Exception as exc:
+            st.error(f"Could not load PACS profiles: {exc}")
+            return
+
+        profile_names = list(profiles.keys())
+        pacs_src = st.session_state.get("pacs_source") or {}
+        pull_profile = pacs_src.get("profile")
+        prof_widget_key = f"pacs_push_profile_{rid}"
+        default_prof = st.session_state.get(prof_widget_key) or (
+            pull_profile if pull_profile in profiles else (profile_names[0] if profile_names else None)
+        )
+        preview_profile = profiles.get(default_prof) if default_prof else None
+        series_prefix = (
+            getattr(preview_profile, "push_series_prefix", None) or "AI NPC Research"
+        )
+
+        st.markdown("**Artifacts to include**")
+        include_pdf = st.checkbox("Encapsulated PDF report", value=True, key=f"pacs_exp_pdf_{rid}")
+        include_sc = st.checkbox(
+            "Self-Attention Secondary Capture (SC)",
+            value=True,
+            key=f"pacs_exp_sc_{rid}",
+        )
+        has_seg = getattr(res, "segmentation_image", None) is not None
+        include_seg = st.checkbox(
+            "DICOM-SEG tumour mask",
+            value=has_seg,
+            disabled=not has_seg,
+            key=f"pacs_exp_seg_{rid}",
+            help=None if has_seg else "No localisation segmentation mask was produced for this run.",
+        )
+        effective_seg = bool(include_seg and has_seg)
+        any_selected = bool(include_pdf or include_sc or effective_seg)
+
+        preview_tags = _pacs_series_tag_preview(
+            series_prefix,
+            include_pdf=include_pdf,
+            include_sc=include_sc,
+            include_seg=effective_seg,
+        )
+        if preview_tags:
+            preview_lines = "\n".join(f"• {tag}" for tag in preview_tags)
+            st.markdown(
+                f'<div class="npc-pacs-preview">SeriesDescriptions to write:\n{html.escape(preview_lines)}</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.caption("Select at least one artifact above to export or push.")
+
+        zip_cache = st.session_state.setdefault("dicom_zip_cache", {})
+        zip_key = (rid, include_pdf, include_sc, effective_seg, series_prefix)
+        if zip_key in zip_cache:
+            st.download_button(
+                "Download DICOM ZIP",
+                data=zip_cache[zip_key],
+                file_name=f"{_safe_filename(res.case_id)}_dicom.zip",
+                mime="application/zip",
+                use_container_width=True,
+                key=f"dl_dcm_zip_{rid}",
+            )
+        elif st.button(
+            "Prepare DICOM bundle (ZIP)",
+            key=f"prep_dcm_zip_{rid}",
+            use_container_width=True,
+            disabled=not any_selected,
+        ):
+            try:
+                with st.spinner("Building local DICOM bundle..."):
+                    pdf_bytes = _report_pdf(rid, res.case_id, res) if include_pdf else None
+                    dcm_zip = _build_dicom_zip_bytes(
+                        res,
+                        source_dicoms,
+                        pdf_bytes=pdf_bytes,
+                        include_pdf=include_pdf,
+                        include_sc=include_sc,
+                        include_seg=effective_seg,
+                        series_prefix=series_prefix,
+                    )
+                if len(zip_cache) >= 4:
+                    zip_cache.pop(next(iter(zip_cache)))
+                zip_cache[zip_key] = dcm_zip
+                st.download_button(
+                    "Download DICOM ZIP",
+                    data=dcm_zip,
+                    file_name=f"{_safe_filename(res.case_id)}_dicom.zip",
+                    mime="application/zip",
+                    use_container_width=True,
+                    key=f"dl_dcm_zip_{rid}",
+                )
+            except Exception as exc:
+                st.error(f"Failed to prepare DICOM bundle: {exc}")
+
+        st.divider()
+        st.markdown("**Push to PACS (opt-in)**")
+        if not profile_names:
+            st.info("No PACS profiles configured.")
+            return
+
+        default_idx = profile_names.index(default_prof) if default_prof in profile_names else 0
+        target_name = st.selectbox(
+            "Target PACS profile",
+            options=profile_names,
+            index=default_idx,
+            key=prof_widget_key,
+        )
+        target_profile = profiles[target_name]
+        allow_push = bool(getattr(target_profile, "allow_push", False))
+
+        confirmed = False
+        if not allow_push:
+            _, lock_msg = _can_push_to_pacs(target_profile, False)
+            st.markdown(
+                f'<div class="npc-pacs-lock">&#128274; {html.escape(lock_msg or "")}</div>',
+                unsafe_allow_html=True,
+            )
+            st.button(
+                "Push to PACS",
+                type="primary",
+                disabled=True,
+                key=f"push_pacs_btn_{rid}",
+                use_container_width=True,
+            )
+        else:
+            confirmed = st.checkbox(
+                f"I confirm pushing these AI-research DICOM series to {target_name}",
+                value=False,
+                key=f"confirm_pacs_push_{rid}_{target_name}",
+            )
+            can_push, _ = _can_push_to_pacs(target_profile, confirmed)
+            if st.button(
+                "Push to PACS",
+                type="primary",
+                disabled=not (can_push and any_selected),
+                key=f"push_pacs_btn_{rid}",
+                use_container_width=True,
+            ):
+                tmp_dir = Path(tempfile.mkdtemp(prefix="npc_push_"))
+                try:
+                    with st.spinner(f"Exporting and pushing DICOM series to {target_name}..."):
+                        push_prefix = (
+                            getattr(target_profile, "push_series_prefix", None) or "AI NPC Research"
+                        )
+                        pdf_bytes = _report_pdf(rid, res.case_id, res) if include_pdf else None
+                        exported = export_result_to_dicom_dir(
+                            res,
+                            source_dicoms,
+                            tmp_dir,
+                            pdf_bytes=pdf_bytes,
+                            include_pdf=include_pdf,
+                            include_sc=include_sc,
+                            include_seg=effective_seg,
+                            series_prefix=push_prefix,
+                            colormap="turbo",
+                        )
+                        dcm_paths = [p for _, p in _flatten_exported_dicoms(exported)]
+                        if not dcm_paths:
+                            raise RuntimeError("No DICOM files were generated to push.")
+                        client = create_pacs_client(target_profile)
+                        push_res = client.push_instances(dcm_paths)
+                    st.session_state["pacs_push_status"] = (rid, target_name, push_res)
+                except Exception as exc:
+                    st.session_state["pacs_push_status"] = (rid, target_name, str(exc))
+                finally:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        push_state = st.session_state.get("pacs_push_status")
+        if push_state and push_state[0] == rid:
+            _, pushed_prof, payload = push_state
+            if isinstance(payload, str):
+                st.error(f"Push to '{pushed_prof}' failed: {payload}")
+            elif getattr(payload, "ok", False):
+                n_pushed = getattr(payload, "pushed_count", 0)
+                uids = list(getattr(payload, "sop_instance_uids", None) or [])
+                msg = getattr(payload, "message", "") or f"Pushed {n_pushed} DICOM instance(s)."
+                st.success(f"{msg} ({n_pushed} instance(s) -> {pushed_prof})")
+                if uids:
+                    preview_uids = ", ".join(uids[:3]) + (f" (+{len(uids) - 3} more)" if len(uids) > 3 else "")
+                    st.caption(f"SOPInstanceUIDs: `{preview_uids}`")
+            else:
+                st.error(getattr(payload, "message", "") or f"Push to '{pushed_prof}' failed.")
+
+
 def _render_downloads(outcomes: List[CaseOutcome], res, rid: str, run_id: str) -> None:
     show_case_dl = res.segmentation_image is not None
     show_zip = len(outcomes) > 1 and any(o.result is not None and o.result.segmentation_image is not None for o in outcomes)
+    source_dicoms = _collect_source_dicom_files(
+        res,
+        scan=st.session_state.get("scan"),
+        pacs_source=st.session_state.get("pacs_source"),
+        selected_series_uid=st.session_state.get("last_run_series_uid"),
+    )
+    show_pacs = _pacs_available() and bool(source_dicoms)
 
     specs: List[str] = []
     if show_case_dl:
@@ -1159,8 +1671,12 @@ def _render_downloads(outcomes: List[CaseOutcome], res, rid: str, run_id: str) -
     specs.append("report")
     if show_zip:
         specs.append("zip")
+    if show_pacs:
+        specs.append("pacs")
 
-    cols = st.columns([2] * len(specs) + [max(1, 7 - 2 * len(specs))], gap="small")
+    trailing = 7 - 2 * len(specs)
+    col_widths = [2] * len(specs) + ([trailing] if trailing > 0 else [])
+    cols = st.columns(col_widths, gap="small")
     safe_case = _safe_filename(res.case_id)
     nifti_ready = st.session_state.setdefault("nifti_ready", set())
     report_ready = st.session_state.setdefault("report_ready", set())
@@ -1223,6 +1739,236 @@ def _render_downloads(outcomes: List[CaseOutcome], res, rid: str, run_id: str) -
                 elif st.button("Prepare all cases (ZIP)", key=f"prep_zip_{run_id}", use_container_width=True):
                     zip_ready.add(run_id)
                     st.rerun()
+            elif kind == "pacs":
+                _render_pacs_export_popover(res, rid, source_dicoms)
+
+
+def _render_pacs_source() -> dict:
+    """Render PACS profile, study query, series selection, and ephemeral pull controls."""
+    from pacs.adapters import create_pacs_client
+    from pacs.config import load_pacs_profiles
+
+    empty_scan = {"key": None, "kind": None, "paths": [], "series": [], "error": None, "summary": None}
+    try:
+        profiles = load_pacs_profiles(include_mock=True)
+    except Exception as exc:
+        st.error(f"Failed to load PACS profiles: {exc}")
+        return empty_scan
+
+    profile_names = list(profiles.keys())
+    if not profile_names:
+        st.info("No PACS profiles configured. Add a profile in ~/.config/npc-pipeline/pacs.yaml.")
+        return empty_scan
+
+    saved_profile = st.session_state.get("pacs_active_profile")
+    default_idx = profile_names.index(saved_profile) if saved_profile in profile_names else 0
+
+    prof_col, test_col = st.columns([4, 1.5], vertical_alignment="bottom")
+    with prof_col:
+        profile_name = st.selectbox(
+            "PACS profile",
+            options=profile_names,
+            index=default_idx,
+            key="pacs_profile_select",
+        )
+    st.session_state["pacs_active_profile"] = profile_name
+    profile = profiles[profile_name]
+
+    with test_col:
+        test_clicked = st.button(
+            "Test connection",
+            key="pacs_test_conn_btn",
+            use_container_width=True,
+        )
+
+    echo_map = st.session_state.setdefault("pacs_echo", {})
+    if test_clicked:
+        try:
+            with st.spinner("Testing PACS connection..."):
+                echo_res = create_pacs_client(profile).echo()
+        except Exception as exc:
+            echo_res = type(
+                "_EchoErr",
+                (),
+                {"ok": False, "latency_ms": 0.0, "message": str(exc), "protocol": getattr(profile, "protocol", ""), "server_info": ""},
+            )()
+        echo_map[profile_name] = echo_res
+
+    proto = str(getattr(profile, "protocol", "") or "").upper() or "PACS"
+    allow_push = bool(getattr(profile, "allow_push", False))
+    pills = [
+        f'<span class="npc-pacs-pill proto">{html.escape(proto)}</span>',
+        f'<span class="npc-pacs-pill {"rw" if allow_push else ""}">{"push enabled" if allow_push else "read-only"}</span>',
+    ]
+    echo_res = echo_map.get(profile_name)
+    if echo_res is not None:
+        if getattr(echo_res, "ok", False):
+            lat = int(round(float(getattr(echo_res, "latency_ms", 0.0) or 0.0)))
+            info = str(getattr(echo_res, "server_info", "") or getattr(echo_res, "protocol", "") or proto)
+            pills.append(
+                f'<span class="npc-pacs-pill ok">Connected · {lat} ms · {html.escape(info)}</span>'
+            )
+        else:
+            msg = str(getattr(echo_res, "message", "") or "Connection failed")
+            pills.append(f'<span class="npc-pacs-pill err">{html.escape(msg)}</span>')
+    st.markdown(f'<div class="npc-pacs-badges">{"".join(pills)}</div>', unsafe_allow_html=True)
+
+    c_pid, c_acc, c_date, c_mod, c_btn = st.columns([2, 2, 2, 1.1, 1.6], vertical_alignment="bottom")
+    with c_pid:
+        patient_id = st.text_input("Patient ID", key="pacs_q_pid", placeholder="e.g. NPC_001")
+    with c_acc:
+        accession = st.text_input("Accession #", key="pacs_q_acc")
+    with c_date:
+        study_date = st.text_input("Study Date (YYYYMMDD)", key="pacs_q_date")
+    with c_mod:
+        modality = st.text_input("Modality", value="MR", key="pacs_q_mod")
+    with c_btn:
+        search_clicked = st.button("Search PACS", key="pacs_search_btn", use_container_width=True)
+
+    if search_clicked:
+        try:
+            with st.spinner("Searching PACS studies..."):
+                studies = create_pacs_client(profile).find_studies(
+                    patient_id=patient_id.strip(),
+                    accession_number=accession.strip(),
+                    study_date=study_date.strip(),
+                    modality=modality.strip() or "MR",
+                    limit=50,
+                )
+            st.session_state["pacs_studies"] = {"profile": profile_name, "items": studies}
+            st.session_state["pacs_prev_study_row"] = None
+            first_uid = studies[0].study_instance_uid if studies else None
+            st.session_state["pacs_selected_study_uid"] = first_uid
+            st.session_state[f"pacs_study_sel_{profile_name}"] = first_uid
+        except Exception as exc:
+            st.error(f"PACS study query failed: {exc}")
+
+    studies_state = st.session_state.get("pacs_studies")
+    if studies_state and studies_state.get("profile") == profile_name:
+        studies = studies_state.get("items") or []
+        if not studies:
+            st.info("No matching studies found in PACS.")
+        else:
+            study_rows = [
+                {
+                    "Patient ID": s.patient_id,
+                    "Study Date": _fmt_study_date(s.study_date),
+                    "Accession #": s.accession_number,
+                    "Description": s.study_description,
+                    "Modalities": ", ".join(s.modalities) if isinstance(s.modalities, (list, tuple, set)) else str(s.modalities),
+                    "# Series": s.num_series,
+                }
+                for s in studies
+            ]
+            event = st.dataframe(
+                study_rows,
+                hide_index=True,
+                use_container_width=True,
+                on_select="rerun",
+                selection_mode="single-row",
+                key=f"pacs_studies_df_{profile_name}",
+            )
+            df_rows = event.selection.rows if event and hasattr(event, "selection") else []
+            sel_key = f"pacs_study_sel_{profile_name}"
+            if df_rows and df_rows[0] != st.session_state.get("pacs_prev_study_row"):
+                st.session_state["pacs_prev_study_row"] = df_rows[0]
+                chosen_uid = studies[df_rows[0]].study_instance_uid
+                st.session_state["pacs_selected_study_uid"] = chosen_uid
+                st.session_state[sel_key] = chosen_uid
+                st.rerun()
+            elif not df_rows:
+                st.session_state["pacs_prev_study_row"] = None
+
+            study_map = {s.study_instance_uid: s for s in studies}
+            study_uids = list(study_map.keys())
+            cur_uid = st.session_state.get("pacs_selected_study_uid")
+            if cur_uid not in study_map:
+                cur_uid = study_uids[0]
+                st.session_state["pacs_selected_study_uid"] = cur_uid
+                st.session_state[sel_key] = cur_uid
+
+            selected_study_uid = st.selectbox(
+                "Selected study",
+                options=study_uids,
+                format_func=lambda uid: (
+                    f"{study_map[uid].patient_id or '(no ID)'} · "
+                    f"{_fmt_study_date(study_map[uid].study_date) or '(no date)'} · "
+                    f"{study_map[uid].study_description or '(no description)'}"
+                ),
+                key=sel_key,
+            )
+            st.session_state["pacs_selected_study_uid"] = selected_study_uid
+
+            series_cache = st.session_state.setdefault("pacs_series_cache", {})
+            series_cache_key = f"{profile_name}:{selected_study_uid}"
+            if series_cache_key not in series_cache:
+                try:
+                    with st.spinner("Listing DICOM series..."):
+                        series_cache[series_cache_key] = create_pacs_client(profile).find_series(selected_study_uid)
+                except Exception as exc:
+                    st.error(f"Failed to list series for study: {exc}")
+                    series_cache[series_cache_key] = []
+
+            pacs_series = series_cache.get(series_cache_key) or []
+            if pacs_series:
+                if not any(getattr(s, "is_t2w_fs", False) for s in pacs_series):
+                    st.warning(
+                        "No series in this study was identified as T2w-fs by description/protocol; "
+                        "the first series is preselected. Please verify below."
+                    )
+                ser_labels = {s.series_instance_uid: _pacs_series_label(s) for s in pacs_series}
+                ser_uids = list(ser_labels.keys())
+                default_ser_idx = next(
+                    (i for i, s in enumerate(pacs_series) if getattr(s, "is_t2w_fs", False)),
+                    0,
+                )
+                ser_col, pull_col = st.columns([4, 1.6], vertical_alignment="bottom")
+                with ser_col:
+                    selected_series_uid = st.selectbox(
+                        "Series to pull",
+                        options=ser_uids,
+                        index=default_ser_idx,
+                        format_func=ser_labels.get,
+                        key=f"pacs_series_sel_{series_cache_key}",
+                    )
+                with pull_col:
+                    pull_clicked = st.button(
+                        "Pull selected series",
+                        key="pacs_pull_btn",
+                        use_container_width=True,
+                    )
+                if pull_clicked:
+                    try:
+                        with st.spinner("Pulling DICOM series from PACS..."):
+                            pull_res = create_pacs_client(profile).pull_series(
+                                selected_study_uid,
+                                selected_series_uid,
+                            )
+                        if not getattr(pull_res, "files", None):
+                            st.error("The selected series returned no DICOM files.")
+                        else:
+                            _stage_pacs_pull(pull_res, profile_name)
+                            st.toast(f"Pulled {len(pull_res.files)} DICOM file(s) into ephemeral session storage.")
+                    except Exception as exc:
+                        st.error(f"Failed to pull series from PACS: {exc}")
+            else:
+                st.info("No series found for the selected study.")
+
+    pacs_src = st.session_state.get("pacs_source")
+    cached_scan = st.session_state.get("scan")
+    if pacs_src and cached_scan and isinstance(cached_scan.get("key"), tuple) and cached_scan["key"][0] == "pacs":
+        clr_l, clr_r = st.columns([4, 1.6], vertical_alignment="center")
+        with clr_l:
+            st.caption(
+                f"Staged from PACS profile `{pacs_src.get('profile', '')}` "
+                f"({len(pacs_src.get('dicom_files') or [])} file(s) in ephemeral session storage)."
+            )
+        with clr_r:
+            if st.button("Clear pulled series", key="pacs_clear_pull_btn", use_container_width=True):
+                _clear_case_state(clear_scan=True)
+                st.rerun()
+        return cached_scan
+    return empty_scan
 
 
 def main() -> None:
@@ -1244,14 +1990,34 @@ def main() -> None:
 
     st.markdown('<div class="npc-section">Case</div>', unsafe_allow_html=True)
     upload_root = os.environ.get("NPC_UPLOAD_ROOT")
+    pacs_enabled = _pacs_available()
 
     if not st.session_state.get("running"):
         with st.container(border=True):
-            source_options = ["Files", "Folder"] + (["Server path"] if upload_root else [])
-            up_mode = st.radio("Input source", source_options, horizontal=True, label_visibility="collapsed")
+            source_options = (
+                ["Files", "Folder"]
+                + (["Server path"] if upload_root else [])
+                + (["PACS"] if pacs_enabled else [])
+            )
+            active_mode = st.session_state.get("active_input_mode")
+            if active_mode not in source_options:
+                active_mode = source_options[0]
+                st.session_state["active_input_mode"] = active_mode
+            up_mode = st.radio(
+                "Input source",
+                source_options,
+                index=source_options.index(active_mode),
+                horizontal=True,
+                label_visibility="collapsed",
+            )
+            if up_mode != active_mode:
+                _clear_case_state(clear_scan=True)
+                st.session_state["active_input_mode"] = up_mode
             scan = {"key": None, "kind": None, "paths": [], "series": [], "error": None, "summary": None}
 
-            if up_mode == "Server path":
+            if up_mode == "PACS":
+                scan = _render_pacs_source()
+            elif up_mode == "Server path":
                 st.caption(f"Allowed root: `{Path(upload_root).resolve()}`")
                 server_path = st.text_input(
                     "Server-side folder path",
@@ -1367,6 +2133,7 @@ def main() -> None:
 
         if run and scan["paths"]:
             _clear_case_state(clear_scan=False)
+            st.session_state["last_run_series_uid"] = series_uid
             st.session_state["run_params"] = {
                 "paths": scan["paths"],
                 "normalize": normalize,

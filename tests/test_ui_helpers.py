@@ -1,10 +1,13 @@
 """Unit and headless smoke tests for Streamlit UI helpers and results viewer utilities."""
 import inspect
+import io
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import types
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -236,7 +239,8 @@ class TestStreamlitSmoke:
         at = AppTest.from_file(str(UI_DIR / "app_streamlit.py"))
         at.run(timeout=15)
         assert not at.exception
-        assert at.radio[0].options == ["Files", "Folder"]
+        expected = ["Files", "Folder"] + (["PACS"] if app_streamlit._pacs_available() else [])
+        assert at.radio[0].options == expected
 
     def test_initial_render_shows_server_path_when_env_set(self, monkeypatch, tmp_path):
         from streamlit.testing.v1 import AppTest
@@ -245,7 +249,71 @@ class TestStreamlitSmoke:
         at = AppTest.from_file(str(UI_DIR / "app_streamlit.py"))
         at.run(timeout=15)
         assert not at.exception
-        assert at.radio[0].options == ["Files", "Folder", "Server path"]
+        expected = ["Files", "Folder", "Server path"] + (["PACS"] if app_streamlit._pacs_available() else [])
+        assert at.radio[0].options == expected
+
+    def test_initial_render_without_pacs_hides_pacs_mode(self, monkeypatch):
+        from streamlit.testing.v1 import AppTest
+
+        monkeypatch.delenv("NPC_UPLOAD_ROOT", raising=False)
+        for mod in ("pacs", "pacs.config", "pacs.adapters", "pacs.dicom_export"):
+            monkeypatch.setitem(sys.modules, mod, None)
+        at = AppTest.from_file(str(UI_DIR / "app_streamlit.py"))
+        at.run(timeout=15)
+        assert not at.exception
+        assert at.radio[0].options == ["Files", "Folder"]
+
+    def test_initial_render_with_stubbed_pacs_shows_and_renders_pacs_mode(self, monkeypatch):
+        from streamlit.testing.v1 import AppTest
+
+        monkeypatch.delenv("NPC_UPLOAD_ROOT", raising=False)
+        mock_profile = SimpleNamespace(
+            name="Mock PACS (Demo)",
+            protocol="mock",
+            host="",
+            dimse_port=0,
+            ae_title="MOCK_PACS",
+            http_url="",
+            allow_push=False,
+            push_series_prefix="AI NPC Research",
+        )
+
+        class _StubClient:
+            def echo(self):
+                return SimpleNamespace(
+                    ok=True,
+                    latency_ms=1.0,
+                    message="OK",
+                    protocol="mock",
+                    server_info="MOCK_PACS",
+                )
+
+            def find_studies(self, **_kwargs):
+                return []
+
+        pacs_pkg = types.ModuleType("pacs")
+        pacs_cfg = types.ModuleType("pacs.config")
+        pacs_cfg.load_pacs_profiles = lambda include_mock=True: {"Mock PACS (Demo)": mock_profile}
+        pacs_adp = types.ModuleType("pacs.adapters")
+        pacs_adp.create_pacs_client = lambda profile: _StubClient()
+        pacs_exp = types.ModuleType("pacs.dicom_export")
+        pacs_exp.export_result_to_dicom_dir = lambda *a, **kw: {}
+
+        monkeypatch.setitem(sys.modules, "pacs", pacs_pkg)
+        monkeypatch.setitem(sys.modules, "pacs.config", pacs_cfg)
+        monkeypatch.setitem(sys.modules, "pacs.adapters", pacs_adp)
+        monkeypatch.setitem(sys.modules, "pacs.dicom_export", pacs_exp)
+
+        at = AppTest.from_file(str(UI_DIR / "app_streamlit.py"))
+        at.run(timeout=15)
+        assert not at.exception
+        assert at.radio[0].options == ["Files", "Folder", "PACS"]
+
+        at.radio[0].set_value("PACS").run(timeout=15)
+        assert not at.exception
+        assert any(s.label == "PACS profile" for s in at.selectbox)
+        assert any(b.label == "Test connection" for b in at.button)
+        assert any(b.label == "Search PACS" for b in at.button)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -320,3 +388,192 @@ class TestPacsViewerComponent:
 
         assert calls["register"] == ("rid_123", res)
         assert calls["render"] == (fake_manifest, "light", 760, "pacs_rid_123")
+
+
+# --------------------------------------------------------------------------------------------------
+# PACS Integration Helpers
+# --------------------------------------------------------------------------------------------------
+class TestPacsHelpers:
+    def test_pacs_available_reflects_importability(self, monkeypatch):
+        for mod in ("pacs", "pacs.config", "pacs.adapters"):
+            monkeypatch.setitem(sys.modules, mod, None)
+        assert app_streamlit._pacs_available() is False
+
+        pacs_pkg = types.ModuleType("pacs")
+        pacs_cfg = types.ModuleType("pacs.config")
+        pacs_cfg.load_pacs_profiles = lambda include_mock=True: {}
+        pacs_adp = types.ModuleType("pacs.adapters")
+        pacs_adp.create_pacs_client = lambda profile: None
+        monkeypatch.setitem(sys.modules, "pacs", pacs_pkg)
+        monkeypatch.setitem(sys.modules, "pacs.config", pacs_cfg)
+        monkeypatch.setitem(sys.modules, "pacs.adapters", pacs_adp)
+        assert app_streamlit._pacs_available() is True
+
+    def test_pacs_series_label_formats_t2w_fs_and_fallback(self):
+        s_t2 = SimpleNamespace(
+            series_number="4",
+            series_description="AX T2 FS",
+            protocol_name="T2_TRA_FS",
+            modality="MR",
+            num_instances=32,
+            is_t2w_fs=True,
+        )
+        assert app_streamlit._pacs_series_label(s_t2) == "#4 · AX T2 FS · MR · 32 instances (T2w-fs)"
+
+        s_plain = SimpleNamespace(
+            series_number="",
+            series_description="",
+            protocol_name="LOCALIZER",
+            modality="MR",
+            num_instances=1,
+            is_t2w_fs=False,
+        )
+        assert app_streamlit._pacs_series_label(s_plain) == "LOCALIZER · MR · 1 instance"
+
+    def test_collect_source_dicom_files_sources(self, tmp_path):
+        dcm1 = tmp_path / "slice1.dcm"
+        dcm2 = tmp_path / "slice2.dcm"
+        dcm1.write_bytes(b"a")
+        dcm2.write_bytes(b"b")
+        nii = tmp_path / "vol.nii.gz"
+        nii.write_bytes(b"nifti")
+
+        # Non-DICOM cases return empty list even if scan/pacs_source exist
+        res_nifti = SimpleNamespace(input_kind="nifti", dicom_tags={})
+        assert app_streamlit._collect_source_dicom_files(
+            res_nifti,
+            scan={"paths": [str(dcm1)]},
+            pacs_source={"dicom_files": [str(dcm1)]},
+        ) == []
+
+        # PACS pulled source takes precedence when input_kind == "dicom"
+        res_dicom = SimpleNamespace(input_kind="dicom", dicom_tags={})
+        assert app_streamlit._collect_source_dicom_files(
+            res_dicom,
+            pacs_source={"dicom_files": [str(dcm1), str(tmp_path / "missing.dcm")]},
+        ) == [dcm1]
+
+        # Uploaded scan with multiple series picks selected_series_uid
+        ser1 = SimpleNamespace(uid="u1", description="T1", series_number="1", is_t2w_fs=False, files=[dcm1])
+        ser2 = SimpleNamespace(uid="u2", description="T2 FS", series_number="2", is_t2w_fs=True, files=[dcm2])
+        assert app_streamlit._collect_source_dicom_files(
+            res_dicom,
+            scan={"series": [ser1, ser2], "paths": [str(dcm1), str(dcm2)]},
+            selected_series_uid="u2",
+        ) == [dcm2]
+
+        # Fallback to scan paths filters out NIfTI / ZIP files
+        assert app_streamlit._collect_source_dicom_files(
+            res_dicom,
+            scan={"series": [], "paths": [str(nii), str(dcm1)]},
+        ) == [dcm1]
+
+    def test_build_dicom_zip_bytes_with_stub_exporter(self, tmp_path):
+        src = tmp_path / "src.dcm"
+        src.write_bytes(b"src")
+        captured = {}
+
+        def fake_export(
+            res,
+            source_dicoms,
+            output_dir,
+            *,
+            pdf_bytes=None,
+            include_pdf=True,
+            include_sc=True,
+            include_seg=True,
+            series_prefix="AI NPC Research",
+            colormap="turbo",
+        ):
+            captured["args"] = (
+                res.case_id,
+                list(source_dicoms),
+                pdf_bytes,
+                include_pdf,
+                include_sc,
+                include_seg,
+                series_prefix,
+                colormap,
+            )
+            captured["tmp_dir"] = output_dir
+            pdf_dcm = output_dir / "report.dcm"
+            sc_dcm = output_dir / "attn_01.dcm"
+            pdf_dcm.write_bytes(b"DICM_PDF")
+            sc_dcm.write_bytes(b"DICM_SC")
+            return {"pdf": [pdf_dcm], "sc": [sc_dcm], "seg": []}
+
+        res = SimpleNamespace(case_id="NPC_001")
+        raw_zip = app_streamlit._build_dicom_zip_bytes(
+            res,
+            [src],
+            pdf_bytes=b"%PDF-1.4",
+            include_pdf=True,
+            include_sc=True,
+            include_seg=False,
+            series_prefix="AI NPC Research",
+            export_fn=fake_export,
+        )
+
+        assert captured["args"] == (
+            "NPC_001",
+            [src],
+            b"%PDF-1.4",
+            True,
+            True,
+            False,
+            "AI NPC Research",
+            "turbo",
+        )
+        # Ephemeral export directory must be cleaned up immediately after zipping
+        assert not captured["tmp_dir"].exists()
+
+        with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+            names = sorted(zf.namelist())
+            assert names == ["pdf/report.dcm", "sc/attn_01.dcm"]
+            assert zf.read("pdf/report.dcm") == b"DICM_PDF"
+            assert zf.read("sc/attn_01.dcm") == b"DICM_SC"
+
+        with pytest.raises(RuntimeError, match="No DICOM artifacts"):
+            app_streamlit._build_dicom_zip_bytes(res, [src], export_fn=lambda *a, **kw: {})
+
+    def test_pacs_tag_preview_and_push_guard(self):
+        tags = app_streamlit._pacs_series_tag_preview(
+            "AI NPC Research",
+            include_pdf=True,
+            include_sc=True,
+            include_seg=False,
+        )
+        assert tags == [
+            "AI NPC Research - Screening Report (PDF)",
+            "AI NPC Research - Self-Attention Map (SC)",
+        ]
+
+        ro_profile = SimpleNamespace(name="hospital-ro", allow_push=False)
+        ok, msg = app_streamlit._can_push_to_pacs(ro_profile, confirmed=True)
+        assert ok is False
+        assert msg is not None and "allow_push: true" in msg and "hospital-ro" in msg
+
+        rw_profile = SimpleNamespace(name="research-rw", allow_push=True)
+        ok_unconfirmed, msg_unconfirmed = app_streamlit._can_push_to_pacs(rw_profile, confirmed=False)
+        assert ok_unconfirmed is False
+        assert msg_unconfirmed is not None and "research-rw" in msg_unconfirmed
+
+        ok_confirmed, msg_confirmed = app_streamlit._can_push_to_pacs(rw_profile, confirmed=True)
+        assert ok_confirmed is True and msg_confirmed is None
+
+    def test_prune_pacs_source_deletes_ephemeral_dir(self, monkeypatch, tmp_path):
+        pulled_dir = tmp_path / "pulled_series"
+        pulled_dir.mkdir()
+        (pulled_dir / "001.dcm").write_bytes(b"dcm")
+
+        cleanup = app_streamlit.SessionCleanup([pulled_dir])
+        fake_state = {
+            "cleanup": cleanup,
+            "pacs_source": {"profile": "mock", "dicom_dir": pulled_dir, "dicom_files": [str(pulled_dir / "001.dcm")]},
+        }
+        monkeypatch.setattr(app_streamlit.st, "session_state", fake_state)
+
+        app_streamlit._prune_pacs_source()
+        assert "pacs_source" not in fake_state
+        assert pulled_dir not in cleanup.dirs
+        assert not pulled_dir.exists()

@@ -23,6 +23,8 @@ inference logic lives in `inference_api.py` at the repository root.
   Hidden unless the environment variable **`NPC_UPLOAD_ROOT`** is set; the path (and every file found in it, after
   symlinks are resolved) must lie inside that directory and contain no control characters, otherwise it is rejected.
   `NPC_UPLOAD_ROOT=/data/cases streamlit run app_streamlit.py`
+* **PACS** (Streamlit only, shown when the `pacs` package is available) - query studies and pull T2w-fs DICOM series
+  from a configured PACS server (Orthanc / DIMSE / DICOMweb / built-in Mock PACS demo) into ephemeral session storage.
 
 DICOM files are recognised by the `DICM` marker at byte 128, whatever their name (PACS exports often use UID-based
 names with no `.dcm` suffix); `.dcm` / `.ima` files are accepted by extension. After an upload or server path is read,
@@ -88,6 +90,17 @@ case switch:
 * *Generate report (PDF)* -> *Download Report (PDF)* (`<case_id>_report.pdf`, per-case readiness preserved across
   case switches; generation errors are caught and displayed inline).
 * *Prepare all cases (ZIP)* -> *Download all segmentations (ZIP)* for multi-case batches with segmentations.
+
+## PACS Integration (Query, Pull & Opt-In Push)
+
+When the `pacs` package is installed, `app_streamlit.py` adds a **PACS** input source and a **DICOM / PACS** result action popover:
+
+* **Local configuration (no hardcoded credentials)** - Profiles are loaded exclusively via `pacs.config.load_pacs_profiles(include_mock=True)` from `~/.config/npc-pipeline/pacs.yaml` (see `pacs.example.yaml` at the repository root for the schema) plus the built-in Mock PACS demo. Never commit real IP addresses, hostnames, or credentials to code or config templates.
+* **Query & ephemeral pull** - Select a profile (each displays its protocol and `read-only` / `push enabled` badge), optionally run **Test connection** (`echo`), and search studies by `Patient ID`, `Accession #`, `Study Date (YYYYMMDD)`, or `Modality` (default `MR`). Click a row in the studies table (or use the study dropdown) to list series with automatic `T2w-fs` preselection, then click **Pull selected series** to stage the DICOM files into session-tracked ephemeral temp storage and run inference.
+* **Lifecycle cleanup** - Pulled temp directories are pruned immediately when pulling another series, clicking **Clear pulled series**, switching input sources away from **PACS**, clearing caches (**Clear caches -> Confirm clear**), or when the session ends.
+* **Opt-in DICOM export & write-back (`DICOM / PACS` popover)** - Available on DICOM cases (both PACS-pulled and uploaded DICOMs). Choose any combination of **Encapsulated PDF report**, **Self-Attention Secondary Capture (SC)**, and **DICOM-SEG tumour mask** (when localisation ran), preview the generated `AI NPC Research - ...` `SeriesDescription` tags, and either:
+  * **Prepare DICOM bundle (ZIP)** -> **Download DICOM ZIP** for local dry-run inspection without contacting any PACS server; or
+  * **Push to PACS** (explicit opt-in): disabled by a lock notice whenever `allow_push` is `false` on the target profile, and when `allow_push: true` is set, still requires ticking the explicit confirmation checkbox before writing instances back to PACS.
 
 ## Batch of NIfTI files
 
