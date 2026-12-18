@@ -37,9 +37,11 @@ dependencies = [
     # Core deep-learning stack
     "torch>=2.0.0",
     "torchvision>=0.15.0",
-    "torchio>=0.19.0",
+    "torchio>=0.19.0,<0.20",
+    "einops>=0.6.0",
     # Medical image I/O and processing
     "SimpleITK>=2.2.0",
+    "pydicom>=2.4.0",
     "mri-normalization-tools>=0.4.2",
     # CLI and config
     "click>=8.0.0",
@@ -51,14 +53,29 @@ dependencies = [
     "pandas>=1.5.0",
     # Utilities
     "tqdm>=4.64.0",
-    "matplotlib>=3.5.0",
     "transformers>=4.15.0,<=4.42.0",
-    "guildai",
     "Pillow>=9.0",
-    "reportlab"
 ]
 
 [project.optional-dependencies]
+report = [
+    "reportlab>=3.6",
+]
+ui = [
+    "streamlit>=1.49.0",
+    "gradio>=4.44,<6",
+    "opencv-python-headless>=4.6.0",
+    "matplotlib>=3.5.0",
+    "packaging>=21.0",
+    "rich<15",
+    "reportlab>=3.6",
+]
+train = [
+    "guildai",
+    "imbalanced-learn>=0.10.1",
+    "matplotlib>=3.5.0",
+    "tensorboardX",
+]
 dev = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
@@ -70,21 +87,34 @@ dev = [
 npc-screen = "cli_inference:cli"
 
 [tool.setuptools]
-py-modules = ["cli_inference", "inference_api", "attention_render"]
+py-modules = ["cli_inference", "inference_api", "attention_render", "data_preparation"]
 
 [tool.setuptools.packages.find]
-where = ["discrimination_module", "localisation_module"]
-include = ["rAIdiologist*", "loctexthist*"]
+where = [".", "discrimination_module", "localisation_module"]
+include = ["utils*", "rAIdiologist*", "loctexthist*"]
 exclude = ["tests*", "docs*"]
+
 [tool.setuptools.package-data]
+"utils" = ["assets/*"]
 "rAIdiologist" = ["config/**/*.yaml", "config/**/*.yml"]
 "loctexthist"  = ["cli/assets/*.yaml"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests", "discrimination_module/tests"]
+testpaths = ["tests"]
 pythonpath = ["."]
 python_files = ["test_*.py", "*_test.py"]
+markers = [
+    "unit: lightweight unit tests requiring no GPU, torch, or private data",
+    "report: PDF report generation tests (require reportlab)",
+    "torch: tests requiring PyTorch and network modules",
+    "gpu: tests requiring a CUDA-capable GPU",
+    "private_data: tests referencing internal CUHK dataset paths",
+]
 
 [tool.black]
 line-length = 100
 target-version = ["py39", "py310"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"

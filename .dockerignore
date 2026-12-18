@@ -1,8 +1,32 @@
+# Model weights and large binaries
 models_weights/
+
+# Python caches and virtual environments
+__pycache__/
 **/__pycache__/
-**/*.pyc
-**/*.pyo
+*.pyc
+*.pyo
+.venv/
+venv/
+ui/venv/
+ui/.venv/
+*.egg-info/
+
+# Test, lint, and runtime artifacts
+.pytest_cache/
+.ruff_cache/
+tests/
+discrimination_module/tests/
+npc_batch_output/
+
+# Medical imaging & generated report data
+*.nii
+*.nii.gz
+*.dcm
+*.pdf
+
+# VCS, IDE, and OS metadata
 .git/
 .idea/
-*.egg-info/
 .env
+.DS_Store

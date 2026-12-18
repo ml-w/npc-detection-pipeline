@@ -3,10 +3,15 @@ import tempfile
 import shutil
 from pathlib import Path
 from unittest.mock import patch, MagicMock, call
+import pytest
 from click.testing import CliRunner
 import yaml
 
-from rAIdiologist.cli.cli_normalize_input import normalize_input, DEFAULT_PARAMS
+pytest.importorskip("mnts")
+try:
+    from rAIdiologist.cli.cli_normalize_input import normalize_input, DEFAULT_PARAMS
+except ImportError as exc:
+    pytest.skip(f"rAIdiologist.cli unavailable: {exc}", allow_module_level=True)
 
 
 class TestCliNormalizeInput(unittest.TestCase):

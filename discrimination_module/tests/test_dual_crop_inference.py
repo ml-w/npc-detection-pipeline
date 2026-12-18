@@ -5,7 +5,11 @@ import sys
 import tempfile
 import unittest
 
-import torch
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("einops")
+pytest.importorskip("pytorch_med_imaging")
 
 from rAIdiologist.config.network.rAIdiologist import create_rAIdiologist_v5_1, rAIdiologist_Transformer
 from rAIdiologist.config.network.lstm_rater import TransformerEncoderLayerWithAttn

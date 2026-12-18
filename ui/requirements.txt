@@ -8,6 +8,8 @@ SimpleITK
 opencv-python-headless
 einops
 matplotlib               # imported by the results_viewer helpers
+packaging
+Pillow>=9.0
 rich<15
 pandas<3
-reportlab
+reportlab>=3.6

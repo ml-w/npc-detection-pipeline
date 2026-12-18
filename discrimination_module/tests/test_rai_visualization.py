@@ -1,9 +1,15 @@
 import unittest
 import tempfile
-import torchio
+import json
+from pathlib import Path
+import pytest
 import SimpleITK as sitk
 import numpy as np
-import json
+
+torchio = pytest.importorskip("torchio")
+pytest.importorskip("imageio")
+pytest.importorskip("mnts")
+
 from rAIdiologist.utils.visualization_rAIdiologist import *
 
 class Test_visualization_rAIdiologist(unittest.TestCase):

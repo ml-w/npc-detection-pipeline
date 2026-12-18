@@ -2,7 +2,7 @@
 name = "npc-ui-inspection"
 version = "0.0.0"
 description = "Dedicated environment for the NPC rAIdiologist inference UIs"
-requires-python = ">=3.9,<3.10"
+requires-python = ">=3.9"
 # Pins mirror the working dev_torch2 env (Pascal Titan Xp: torch 2.1.1 + cu118 only).
 dependencies = [
     "torch==2.1.1+cu118",
@@ -44,6 +44,7 @@ dependencies = [
     "imageio==2.36.1",
     "sympy==1.13.3",
     "pillow==9.2.0",
+    "reportlab>=3.6",
     "requests==2.31.0",
     "typing_extensions==4.12.2",
     # Editable sources, same checkouts as dev_torch2.
