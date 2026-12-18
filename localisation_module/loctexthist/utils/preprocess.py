@@ -1,3 +1,4 @@
+import warnings
 import mnts
 from mnts.scripts.normalization import run_graph_train, run_graph_inference
 from typing import Any, Union, Optional
@@ -74,7 +75,10 @@ class NPCSegmentPreprocesser:
             raise FileNotFoundError(f"Nothing is found in the temporary directory.")
 
         # run noramlization
-        run_graph_inference(f"-i {str(self.input_dir)} -o {str(self.output_dir)} "
-                            f"-f {str(self.normalizaiton_graph)} "
-                            f"--state-dir {self.state_dir}".split())
+        run_graph_inference([
+            "-i", str(self.input_dir),
+            "-o", str(self.output_dir),
+            "-f", str(self.normalizaiton_graph),
+            "--state-dir", str(self.state_dir),
+        ])
 

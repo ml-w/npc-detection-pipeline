@@ -753,7 +753,7 @@ class TestT3Specifics:
         monkeypatch.setattr(api, "_get_preprocess_cache", lambda k: get_calls.append(k) or None)
         monkeypatch.setattr(api, "_set_preprocess_cache", lambda *a, **k: set_calls.append(a))
         with pytest.raises(RuntimeError, match="stub: stop"):
-            api._real_preprocess("nifti", [nii], False, tmp_path / "w", weights["models_dir"], [],
+            api._real_preprocess("nifti", [nii], True, tmp_path / "w", weights["models_dir"], [],
                                  lambda f, m: None, localize=False, use_cache=False)
         assert get_calls == [] and set_calls == []
 
@@ -763,7 +763,7 @@ class TestT3Specifics:
         get_calls = []
         monkeypatch.setattr(api, "_get_preprocess_cache", lambda k: get_calls.append(k) or None)
         with pytest.raises(RuntimeError, match="stub: stop"):
-            api._real_preprocess("nifti", [nii], False, tmp_path / "w", weights["models_dir"], [],
+            api._real_preprocess("nifti", [nii], True, tmp_path / "w", weights["models_dir"], [],
                                  lambda f, m: None, localize=False, use_cache=True)
         assert len(get_calls) == 1
 
@@ -1092,3 +1092,202 @@ def test_real_network_dual_crop_default_is_off():
     pytest.importorskip("pytorch_med_imaging")
     from rAIdiologist.config.network.rAIdiologist import create_rAIdiologist_v5_1
     assert create_rAIdiologist_v5_1().rai_dual_crop_inference is False
+
+
+# --------------------------------------------------------------------------------------------------
+# Wave 1 P0 additions: attention_render upgrades, CLI resume hardening, DICOM/sequence handling
+# --------------------------------------------------------------------------------------------------
+class TestAttentionRenderUpgrades:
+    @pytest.mark.parametrize("cmap", ["jet", "turbo", "inferno"])
+    def test_luts_are_cached_and_valid(self, cmap):
+        lut1 = attention_render.get_lut(cmap)
+        lut2 = attention_render.get_lut(cmap)
+        assert lut1 is lut2
+        assert lut1.shape == (256, 3) and lut1.dtype == np.uint8
+        assert not lut1.flags.writeable
+
+    def test_unknown_colormap_raises(self):
+        with pytest.raises(ValueError, match="Unsupported colormap"):
+            attention_render.get_lut("rainbow_bogus")
+
+    def test_contour_color_and_width(self):
+        vol = np.full((16, 16, 3), 0.5, dtype=np.float32)
+        att = np.zeros((16, 16, 3), dtype=np.float32)
+        seg = np.zeros((16, 16, 3), dtype=np.uint8)
+        seg[4:12, 4:12, 1] = 1
+        rgb1 = attention_render.compose_slice(
+            vol, att, 1, (0.0, 1.0), segmentation=seg, contour_color=(0, 229, 255), contour_width=1
+        )
+        rgb2 = attention_render.compose_slice(
+            vol, att, 1, (0.0, 1.0), segmentation=seg, contour_color=(0, 229, 255), contour_width=2
+        )
+        cyan1 = np.all(rgb1 == np.array([0, 229, 255], dtype=np.uint8), axis=-1)
+        cyan2 = np.all(rgb2 == np.array([0, 229, 255], dtype=np.uint8), axis=-1)
+        assert cyan1.sum() > 0
+        assert cyan2.sum() > cyan1.sum()
+
+    def test_compose_slice_guards_flat_window_and_bad_seg_shape(self):
+        vol = np.ones((H, W, S), dtype=np.float32) * 5.0
+        att = np.zeros((H, W, S), dtype=np.float32)
+        rgb = attention_render.compose_slice(vol, att, 0, (5.0, 5.0))
+        assert rgb.shape == (W, H, 3) and np.all(rgb == 0)
+
+        bad_seg = np.zeros((H + 1, W, S), dtype=np.uint8)
+        with pytest.raises(ValueError, match="segmentation shape"):
+            attention_render.compose_slice(vol, att, 0, (0.0, 1.0), segmentation=bad_seg)
+        with pytest.raises(ValueError, match="segmentation shape"):
+            attention_render.save_attention_pngs(vol, np.zeros((L, H, W, S), np.int16), Path("/tmp"), segmentation=bad_seg)
+
+    def test_save_attention_pngs_forwards_head_and_renders_once(self, tmp_path, monkeypatch):
+        vol = np.random.default_rng(7).random((H, W, NS)).astype(np.float32)
+        att = np.zeros((L, H, W, NS), dtype=np.int16)
+        att[0] = 1000
+        att[2] = 0
+        att[2, 2:5, 2:5, 1] = 1000
+
+        calls = []
+        orig = attention_render.compose_slice
+
+        def spy(*a, **kw):
+            calls.append(a[2])
+            return orig(*a, **kw)
+
+        monkeypatch.setattr(attention_render, "compose_slice", spy)
+        out = attention_render.save_attention_pngs(
+            vol, att, tmp_path / "head2", reduce="head", head=2, colormap="turbo"
+        )
+        assert len(calls) == NS
+        assert _assert_png(out["grid"])[0] > 0
+        assert len(out["slices"]) == NS
+
+        # Head 2 vs Head 0 should produce distinct slice PNGs
+        out0 = attention_render.save_attention_pngs(
+            vol, att, tmp_path / "head0", reduce="head", head=0, colormap="turbo"
+        )
+        assert out0["slices"][1].read_bytes() != out["slices"][1].read_bytes()
+
+
+class TestWave1CliHardening:
+    def test_mid_resume_crash_preserves_unvisited_tail_rows(self, tmp_path, weights, nifti_inputs, resume_scorer):
+        out = tmp_path / "out"
+        assert _run_batch(_batch_args(weights, nifti_inputs, out)).exit_code == 0
+
+        # Damage NPC001 and NPC002 PNGs so both rerun, while NPC003 remains untouched in tail
+        _grid(out, "NPC001").unlink()
+        _grid(out, "NPC002").unlink()
+        resume_scorer["calls"].clear()
+        resume_scorer["state"]["crash_on"] = "NPC002.nii.gz"
+
+        with pytest.raises(_SimulatedCrash):
+            CliRunner().invoke(
+                cli_inference.cli,
+                ["batch", *_batch_args(weights, nifti_inputs, out, "--resume")],
+                catch_exceptions=False,
+            )
+
+        rows = _rows_by_stem(out)
+        assert set(rows) == {"NPC001", "NPC002", "NPC003"}
+        assert rows["NPC003"]["status"] == "ok"
+
+    def test_resume_invalidates_on_input_checkpoint_attention_reduce_and_contour(
+        self, tmp_path, weights, nifti_inputs, resume_scorer
+    ):
+        out = tmp_path / "out"
+        assert _run_batch(_batch_args(weights, nifti_inputs[:1], out)).exit_code == 0
+        assert (out / "NPC001" / ".case_meta.json").is_file()
+
+        # 1. Change --attention-reduce -> reuses seg, re-runs Step 3
+        resume_scorer["calls"].clear()
+        r = _run_batch(_batch_args(weights, nifti_inputs[:1], out, "--resume", "--attention-reduce", "max"))
+        assert r.exit_code == 0
+        assert len(resume_scorer["calls"]) == 1
+        assert resume_scorer["calls"][0]["precomputed_seg"] == _seg(out, "NPC001")
+
+        # 2. Change --no-contour -> reuses seg, re-runs Step 3
+        resume_scorer["calls"].clear()
+        r = _run_batch(_batch_args(weights, nifti_inputs[:1], out, "--resume", "--attention-reduce", "max", "--no-contour"))
+        assert r.exit_code == 0
+        assert len(resume_scorer["calls"]) == 1
+        assert resume_scorer["calls"][0]["precomputed_seg"] == _seg(out, "NPC001")
+
+        # 3. Change checkpoint contents -> reuses seg, re-runs Step 3
+        weights["checkpoint"].write_bytes(b"updated-checkpoint-weights")
+        resume_scorer["calls"].clear()
+        r = _run_batch(_batch_args(weights, nifti_inputs[:1], out, "--resume", "--attention-reduce", "max", "--no-contour"))
+        assert r.exit_code == 0
+        assert len(resume_scorer["calls"]) == 1
+        assert resume_scorer["calls"][0]["precomputed_seg"] == _seg(out, "NPC001")
+
+        # 4. Change input file content -> invalidates segmentation too (precomputed_seg is None)
+        nifti_inputs[0].write_bytes(b"\x1f\x8b modified-nifti-bytes")
+        resume_scorer["calls"].clear()
+        r = _run_batch(_batch_args(weights, nifti_inputs[:1], out, "--resume", "--attention-reduce", "max", "--no-contour"))
+        assert r.exit_code == 0
+        assert len(resume_scorer["calls"]) == 1
+        assert resume_scorer["calls"][0]["precomputed_seg"] is None
+
+    def test_dicom_stem_derived_from_label_and_skip_norm_still_validates_norm_dir(
+        self, tmp_path, weights, scorer, monkeypatch
+    ):
+        dcm_dir = tmp_path / "PatientAlpha"
+        dcm_dir.mkdir()
+        dcm = dcm_dir / "slice01.dcm"
+        dcm.write_bytes(b"\x00" * 128 + b"DICM")
+
+        monkeypatch.setattr(api, "detect_input", lambda paths, scratch: ("dicom", [dcm]))
+        out = tmp_path / "out"
+        r = _run_batch([
+            "--checkpoint", str(weights["checkpoint"]),
+            "--models-dir", str(weights["models_dir"]),
+            "--skip-normalization",
+            "-o", str(out),
+            str(dcm_dir),
+        ])
+        assert r.exit_code == 0, r.output
+        rows = _read_csv(out / "results.csv")
+        assert len(rows) == 1
+        assert rows[0]["stem"] == "PatientAlpha"
+        assert rows[0]["case"] == "PatientAlpha"
+
+        # Removing Normalization-T2w-fs must fail upfront even with --skip-normalization
+        (weights["models_dir"] / "Normalization-T2w-fs").rmdir()
+        r_missing = _run_batch([
+            "--checkpoint", str(weights["checkpoint"]),
+            "--models-dir", str(weights["models_dir"]),
+            "--skip-normalization",
+            "-o", str(tmp_path / "out2"),
+            str(dcm_dir),
+        ])
+        assert r_missing.exit_code == 2
+        assert "Normalization-T2w-fs" in r_missing.output
+
+    def test_is_dicom_dir_and_resolve_norm_states(self, tmp_path):
+        d1 = tmp_path / "d1"
+        d1.mkdir()
+        (d1 / "a.DCM").write_bytes(b"x")
+        assert cli_inference._is_dicom_dir(d1)
+
+        d2 = tmp_path / "d2"
+        d2.mkdir()
+        (d2 / "IM0001").write_bytes(b"\x00" * 128 + b"DICM")
+        assert cli_inference._is_dicom_dir(d2)
+
+        d3 = tmp_path / "d3"
+        d3.mkdir()
+        (d3 / "._hidden.dcm").write_bytes(b"x")
+        (d3 / "notes.txt").write_text("hi")
+        assert not cli_inference._is_dicom_dir(d3)
+
+        models = tmp_path / "models"
+        (models / "norm_states" / "T2WFS").mkdir(parents=True)
+        (models / "norm_states" / "T1W").mkdir(parents=True)
+        # Fallback for T2WFS when Normalization-T2w-fs absent
+        assert cli_inference._resolve_norm_states(models, "T2WFS") == models / "norm_states" / "T2WFS"
+        # Primary preferred when present
+        (models / "Normalization-T2w-fs").mkdir()
+        assert cli_inference._resolve_norm_states(models, "T2WFS") == models / "Normalization-T2w-fs"
+        assert cli_inference._resolve_norm_states(models, "T1W") == models / "norm_states" / "T1W"
+        import click
+        with pytest.raises(click.UsageError, match="CET1W"):
+            cli_inference._resolve_norm_states(models, "CET1W")
+

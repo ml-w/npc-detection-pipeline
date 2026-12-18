@@ -69,15 +69,19 @@ def create_temp_dir_for_inference(id_file: PathLike, id_globber: str,
     input_dir = Path(input_dir)
 
     # Load the specified IDs
+    raw_str = str(id_file).strip()
     if id_file.suffix == '.txt':
-        ids = [line.strip() for line in id_file.open('r').readlines()]
+        with id_file.open('r', encoding='utf-8') as fh:
+            ids = [line.strip() for line in fh if line.strip()]
     elif id_file.suffix == '.ini':
         from configparser import ConfigParser
         parser = ConfigParser()
         parser.read(str(id_file))
-        ids = parser['FileList']['testing'].split(',')
-    elif str(id_file).find(',') >= 0:
-        ids = str(id_file).split(',')
+        ids = [s.strip() for s in parser['FileList']['testing'].split(',') if s.strip()]
+    elif ',' in raw_str:
+        ids = [s.strip() for s in raw_str.split(',') if s.strip()]
+    elif id_file.suffix == '' and raw_str:
+        ids = [raw_str]
     else:
         raise ValueError(f'Unknown id_file format: {id_file.suffix}')
 
@@ -258,7 +262,7 @@ def run_inference_pipeline(
 
             if source_probmap_dir.is_dir():
                 main_logger.info("Creating temp dir for prob map...")
-                probmap_temp_dir = create_temp_dir_for_inference(id_list, id_globber, source_probmap_dir)
+                probmap_temp_dir = create_temp_dir_for_inference(id_file or id_list, id_globber, source_probmap_dir)
 
         # Update probmap_dir if it was successfully filtered into a temp dir
         if probmap_temp_dir is not None:
@@ -381,7 +385,7 @@ def run_inference_pipeline(
             progress_manager.mark_step_started('segmentation_growth_completed')
             
             # grow the segmentation a bit for better capturing the NPC
-            grow_segmentation(str(coarse_out_path))
+            grow_segmentation(str(coarse_out_path), logger=main_logger)
 
             # Copy grow_segmentation if requested
             if keep_intermediate_segments:
@@ -389,7 +393,10 @@ def run_inference_pipeline(
             
             progress_manager.mark_step_completed('segmentation_growth_completed', coarse_out_path)
         else:
-            pass
+            main_logger.info("Segmentation growth already done. Skipping.")
+            growth_dir = progress_manager.intermediate_dir / "Growth_output"
+            if growth_dir.exists():
+                shutil.copytree(growth_dir, coarse_out_path, dirs_exist_ok=True)
 
         # * Fine segmentation
         fine_out_path = output_tempdir_path / "Fine"
@@ -435,7 +442,7 @@ def run_inference_pipeline(
             
             # Option to skip this
             if not skip_post_processing:
-                seg_post_main(fine_out_path, pp_out_path)
+                seg_post_main(fine_out_path, pp_out_path, logger=main_logger)
             else:
                 # Note that if intermediate output is kept, a duplicate of fine segment will be generated as output
                 shutil.copytree(fine_out_path, pp_out_path, dirs_exist_ok=True)
@@ -452,7 +459,7 @@ def run_inference_pipeline(
             if inference_resample_to_origin and inference:
                 progress_manager.mark_step_started('resampling_completed')
                 main_logger.info("Resmapling to original space...")
-                resample_pairs(pp_out_path, input_dir, pp_out_path)
+                resample_pairs(pp_out_path, input_dir, pp_out_path, logger=main_logger)
             
             progress_manager.mark_step_completed('resampling_completed', pp_out_path)
         else:
@@ -597,8 +604,6 @@ def run_training(cfg: PMIControllerCFG,
               help="If specified, keep intermediate data created.")
 @click.option('--inference-resample-to-origin', is_flag=True,
               help="If specified, the inference output will be resampled to the input space.")
-@click.option('--debug', default=False, is_flag=True,
-              help="If true, only operate on the first three cases globbed.")
 @click.option('--resume', default=False, is_flag=True,
               help="Resume from previous interrupted run using progress state.")
 @click.option('--cleanup-progress', default=False, is_flag=True,

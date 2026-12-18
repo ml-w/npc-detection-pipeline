@@ -282,11 +282,10 @@ class Transformer_rater(nn.Module):
 
     def forward(self, *args):
         # Note that pretrain stage (mode = 0) this shouldn't be invoked.
-        if self._mode in (1, 2, 3, 4, 5):
+        if int(self._mode) in (-1, 1, 2, 3, 4, 5):
             return self.forward_(*args)
         else:
-            raise ValueError("There are only stage `1` or `2`, when mode = [1|2], this runs in stage 1, when "
-                             "mode = [3|4], this runs in stage 2.")
+            raise ValueError("Invalid Transformer_rater mode; must be one of (-1, 1, 2, 3, 4, 5).")
 
     def forward_(self, x: torch.Tensor, topslices: torch.Tensor) -> torch.Tensor:
         r"""
@@ -304,7 +303,8 @@ class Transformer_rater(nn.Module):
         # note that for some reason, transformer wants (b s) instead of (s b) despite note setting batch first
         src_key_padding_mask = torch.zeros(batch_size, max_slice+2, dtype=bool)
         for i, top in enumerate(topslices):
-            src_key_padding_mask[i, top:].fill_(True)
+            top_idx = max(2, int(top))
+            src_key_padding_mask[i, top_idx:].fill_(True)
         src_key_padding_mask = src_key_padding_mask.to(x.device)
 
         # Input layer norm after encoder
@@ -533,11 +533,15 @@ class TransformerEncoderLayerWithAttn(nn.TransformerEncoderLayer):
         ).float()
 
         # Create TorchIO images for input, prediction, and confidence. Normalize them to range 0-1000
+        pred_max = sa_for_prediction_resized.max()
+        pred_norm = (sa_for_prediction_resized / pred_max * 1000) if float(pred_max) > 0 else torch.zeros_like(sa_for_prediction_resized)
+        conf_max = sa_for_confidence_resized.max()
+        conf_norm = (sa_for_confidence_resized / conf_max * 1000) if float(conf_max) > 0 else torch.zeros_like(sa_for_confidence_resized)
         resized_sa_pred = tio.ScalarImage(
-            tensor=(sa_for_prediction_resized / sa_for_prediction_resized.max() * 1000).type(torch.int16).squeeze().cpu()
+            tensor=pred_norm.type(torch.int16).squeeze().cpu()
         )
         resized_sa_conf = tio.ScalarImage(
-            tensor=(sa_for_confidence_resized / sa_for_confidence_resized.max() * 1000).type(torch.int16).squeeze().cpu()
+            tensor=conf_norm.type(torch.int16).squeeze().cpu()
         )
         return resized_sa_pred, resized_sa_conf
 
