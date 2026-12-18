@@ -1,4 +1,3 @@
-
 <img src="./img/banner.svg">
 
 ---
@@ -9,30 +8,29 @@
 [![PyTorch 2.0+](https://img.shields.io/badge/PyTorch-2.0+-ee4c2c)](https://pytorch.org/)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache2.0-green)](LICENSE)
 
-
-Nasopharyngeal carcinoma (NPC) is endemic in the Southeast Asia, and more than 95% of their incidences were WHO Type III undifferentiated NPC, which have excellent treatmetn outcome and survival prognosis if it is detected early. However, early NPC is  very difficult to detect, often asymtomatic or cause only non-specific symptoms. Recently, Epstein-Barr Virus (EBV) blood test on plasma DNA has shown great promise, with high sensitivity and specificity and pickup more early NPC (early:advance roughly 7:3), one weakness currently is the PPV, where roughly 1 in 5 patients with postive results had NPC (1). With more early tumors resulting from EBV blood test, it is crucial to be able to localise them in these patients. In this regard, MRI showed better sensitivity when compared to endoscopy (2-4)
+Nasopharyngeal carcinoma (NPC) is endemic in Southeast Asia, and more than 95% of incidences are WHO Type III undifferentiated NPC, which has an excellent treatment outcome and survival prognosis if detected early. However, early NPC is very difficult to detect, often asymptomatic or causing only non-specific symptoms. Recently, Epstein-Barr Virus (EBV) blood testing on plasma DNA has shown great promise, with high sensitivity and specificity and improved pickup of early NPC (early:advanced roughly 7:3). One current limitation is PPV, where roughly 1 in 5 patients with positive results has NPC (1). With more early tumours identified through EBV blood testing, it is crucial to localise them accurately. In this regard, MRI has demonstrated better sensitivity than endoscopy (2-4).
 
 ---
 
 ## Pipeline overview
 
-| Step              | What it does                                                                                                   | Output |
-|-------------------|----------------------------------------------------------------------------------------------------------------|--------|
-| **1.&nbsp;Normalize**  | Nyul intensity normalisation + Huang tissue-mask generation (Use brain mask for optimal normalization instead) | `NyulNormalizer/` + `HuangThresholding/` |
-| **2.&nbsp;Localize**   | Coarse → grow → fine NPC tumour segmentation (UNetLocTexHistDeeper)                                            | segmentation `.nii.gz` masks |
-| **3.&nbsp;Discriminate** | rAIdiologist CNN+Transformer scores malignancy; generates self-attention playback maps                         | `results.csv` + `SelfAttention/` |
-| **4.&nbsp;Batch**        | UI-parity batch processing (DICOM/NIfTI/Zip/Folder) + mandatory PNG attention playback export + resumable processing | `results.csv` + `attention_grid.png` |
+| Step | What it does | Output |
+|---|---|---|
+| **1.&nbsp;Normalize** | Nyul intensity normalisation + Huang tissue-mask generation (use brain mask for optimal normalisation instead) | `NyulNormalizer/` + `HuangThresholding/` |
+| **2.&nbsp;Localize** | Coarse → grow → fine NPC tumour segmentation (UNetLocTexHistDeeper) | segmentation `.nii.gz` masks |
+| **3.&nbsp;Discriminate** | rAIdiologist CNN+Transformer scores malignancy; generates self-attention playback maps | `results.csv` + `SelfAttention/` |
+| **4.&nbsp;Batch** | UI-parity batch processing (DICOM/NIfTI/Zip/Folder) + mandatory PNG attention playback export + resumable processing | `results.csv` + `attention_grid.png` |
 
 Each step is independently callable, or you can run the full pipeline in one command.
 
 ---
 
-## Key feature
+## Key features
 
-* **Flexible framework** -  compatiable with hyperarameter tuning (powered by guildai), model swapping, various input format and augmentation (powered by [torchio](https://torchio.org/))
-* **Full-stack end-to-end** - once trained, the pipeline can be applied end-to-end from DICOM to localisation and discrimination result
-* **Interpretability enhancement** - discrimination module writes the self-attention weights tha serve as an interpretability heatmap
-* **Heatmap viewer** - `streamlit` powered viewer for looking at the results
+* **Flexible framework** - compatible with hyperparameter tuning (powered by Guild AI), model swapping, various input formats, and augmentation (powered by [torchio](https://torchio.org/))
+* **Full-stack end-to-end** - once trained, the pipeline can be applied end-to-end from DICOM to localisation and discrimination results
+* **Interpretability enhancement** - the discrimination module writes self-attention weights that serve as an interpretability heatmap
+* **Interactive screening & PACS heatmap viewer** - dark-first Streamlit clinical UI with client-memory lazy slice scrubbing, window/level (W/L), attention overlays, and clinical PDF report export
 
 ---
 
@@ -40,7 +38,7 @@ Each step is independently callable, or you can run the full pipeline in one com
 
 ### Inference
 
-**Full end-to-end pipeline** (DICOM or NIfTI input; supports `--dual-crop/--no-dual-crop`, default `False`):
+**Full end-to-end pipeline** (DICOM or NIfTI input; supports `--dual-crop / --no-dual-crop`, default `False`):
 
 ```bash
 python cli_inference.py pipeline /path/to/input /path/to/output \
@@ -50,7 +48,7 @@ python cli_inference.py pipeline /path/to/input /path/to/output \
 **Run steps individually:**
 
 ```bash
-# 1. Normalize raw NIfTI images
+# 1. Normalize raw NIfTI images (or DICOM series)
 python cli_inference.py normalize /data/raw_nii /data/normalized \
     --models-dir models_weights/
 
@@ -96,10 +94,12 @@ The `batch` command supports:
 - Mandatory self-attention playback export as `.png` (montage + individual slices).
 - Tumour segmentation mask export as `.nii.gz` on the original input grid.
 - Formatted summary table on stdout and detailed `results.csv`.
-- `--dual-crop` support (default: False).
-- Multi-series DICOM options (`--all-series`, `--series-uid`).
-- Content-addressable preprocessing cache.
+- `--dual-crop / --no-dual-crop` support (default: `--no-dual-crop`).
+- Multi-series DICOM options (`--all-series`, `--series-uid`, `--include-non-t2w-fs`).
+- Content-addressable preprocessing cache (`--no-cache`, `--clear-cache`).
 - `--resume` flag to skip already-completed cases (atomic writes ensure integrity).
+
+> **Note on `--debug`:** `--debug` is supported on `normalize` (first 3 cases), `localize` (first 2 cases), and `pipeline` (first 3 cases) for a quick sanity check; it does **not** apply to `discriminate` or `batch`.
 
 **Output layout:**
 
@@ -123,56 +123,73 @@ npc_batch_output/          # Default output for 'batch' command
     └── attention/            # Individual slice PNGs
 ```
 
-Add `--debug` to any command to process only the first few cases for a quick sanity check.
-
 ### `batch` Command Reference
 
 #### Options
 | Option | Description |
-|--------|-------------|
+|---|---|
 | `--checkpoint` | **Required.** rAIdiologist `.pt` model weights. |
-| `--models-dir` | Directory with normalisation states and segmentation checkpoint. |
+| `--models-dir` | Directory with `Normalization-T2w-fs/` and `checkpoints/NPC_segment_T2WFS_v1.0.pt`. Required unless both `--skip-normalization` and `--skip-localization` are set. |
+| `-o, --output-dir` | Output directory (default: `npc_batch_output`). |
 | `--resume` | Inspect `results.csv` and output folder to skip completed cases. |
-| `--skip-normalization` | Inputs are already Nyul-normalised (NIfTI only). |
-| `--skip-localization` | Skip tumour segmentation; use centre-crop. |
-| `--dual-crop` | Inference-time half-patch dual-view path (default: False). |
-| `--all-series` | Score every T2w-fs series in a DICOM folder. |
+| `--skip-normalization` | NIfTI only: inputs are already Nyul-normalised (DICOM is always converted and normalised). |
+| `--skip-localization` | Skip tumour segmentation; centre-crop instead (no mask, no contour). |
+| `--dual-crop / --no-dual-crop` | Inference-time half-patch dual-view path (default: `--no-dual-crop`). |
+| `--device` | Inference device: `auto`, `cpu`, `cuda`, or `mps` (default: `auto`). |
+| `--all-series` | Score every T2w-fs series of each DICOM input as its own case. |
+| `--series-uid` | Score only this `SeriesInstanceUID` in each DICOM input (mutually exclusive with `--all-series`). |
+| `--include-non-t2w-fs` | With `--all-series`: also score non-T2w-fs series (with a warning). |
+| `--contour / --no-contour` | Draw the tumour contour on attention PNGs when localisation ran (default: `--contour`). |
+| `--attention-reduce` | How attention layers are combined for PNGs: `mean` or `max` (default: `mean`). |
+| `--no-cache` | Bypass the preprocessing/result caches (no read, no write). |
+| `--clear-cache` | Clear the preprocessing cache (`~/.cache/npc-pipeline/preprocess`) before running. |
 
 #### Exit Codes
 | Code | Meaning |
-|------|---------|
-| 0    | All cases processed successfully (or skipped if intended). |
-| 1    | One or more cases failed (all completed outputs and `results.csv` still written). |
-| 2    | Invalid CLI usage / validation error. |
-| 3    | Fatal error (e.g. missing model weights or dependencies). |
+|---|---|
+| 0 | All cases processed successfully (or skipped if intended). |
+| 1 | One or more cases failed (all completed outputs and `results.csv` still written). |
+| 2 | Invalid CLI usage / validation error. |
+| 3 | Fatal error (e.g. missing model weights or dependencies). |
 
 #### `results.csv` Columns
-The 19-column CSV schema includes:
-- `case`, `stem`, `input`: Case identification and source.
+The 19-column CSV schema is:
+- `case`, `stem`, `input`: Case identification, sanitised output stem, and input path(s).
 - `status`: `ok`, `failed`, or `skipped`.
-- `score`, `prediction`: Malignancy probability and binary label.
-- `normalized`, `localized`, `dual_crop`: Flags used during processing.
-- `input_hash`, `device`, `elapsed_s`: Traceability and performance.
-- `segmentation_path`, `attention_grid_path`, `attention_slices_dir`: Output locations.
-- `warnings`, `error`: Diagnostics.
+- `score`, `prediction`, `decision_threshold`: Malignancy probability, binary label, and classification threshold.
+- `input_kind`, `normalized`, `localized`, `dual_crop`: Detected input kind and processing flags.
+- `device`, `elapsed_s`, `input_hash`: Compute device, runtime in seconds, and SHA-256 content hash.
+- `segmentation_path`, `attention_grid_path`, `attention_slices_dir`: Relative output paths for mask and PNG attention artefacts.
+- `warnings`, `error`: Diagnostics and per-case warning/error messages.
 
 #### Reading the self-attention map
 
-In the `SelfAttention` folder, you will find the resampled input ROI with a suffix of `_image` and the transformer self-attention heatmap with a suffix of `_pb_pred` (one `.nii.gz` per case). You can read it directly by loading them in any nii reading software such as [ITK-Snap](https://www.itksnap.org/) by loading the image first and the playback self-attention as 'Additional Image', selecting it as overlay.
+In the `SelfAttention` folder, you will find the resampled input ROI with a suffix of `_image` and the transformer self-attention heatmap with a suffix of `_pb_pred` (one `.nii.gz` per case). You can read it directly by loading them in any `.nii.gz` reading software such as [ITK-Snap](https://www.itksnap.org/) by loading the image first and the playback self-attention as 'Additional Image', selecting it as overlay.
 
 ![reading_pb](./img/read_pb.gif)
 
-#### Results viewer
+---
 
-An interactive Streamlit app for reviewing predictions is in `discrimination_module/ui/results_viewer/`. It overlays the self-attention heatmap on MRI slices with controls for opacity, threshold, and per-head or averaged attention. TP/TN/FP/FN filtering is available when ground-truth labels are provided.
+### Interactive Screening UI & PACS Heatmap Viewer
 
-```bash
-cd discrimination_module/ui
-uv sync          # first time only
-uv run viewer-trans
-```
+Three interactive front-ends cover clinical screening, quick scoring, and offline NIfTI inspection (see [`ui/README_UI.md`](ui/README_UI.md) for full UI documentation):
 
-On first launch, set the **Image Directory**, **Attention Map Directory**, and **Prediction CSV** in the in-app Configurations panel. Settings persist across sessions automatically.
+* **Clinical Screening & PACS Viewer (`ui/app_streamlit.py`)**: Dark-first PACS theme (`ui/.streamlit/config.toml`) with Light/Dark toggle, inline normalisation controls, batch KPI strip + clickable summary table + CSV export, client-memory lazy slice viewer (`ui/pacs_viewer/` + `ui/pacs_series_server.py`) supporting smooth mouse-wheel slice scrubbing and window/level (W/L) adjustment alongside self-attention overlays and tumour outlines, and on-demand clinical PDF report generation (`utils/report_gen.py`).
+  ```bash
+  cd ui
+  streamlit run app_streamlit.py             # http://localhost:8501
+  ```
+* **Quick-Score UI (`ui/app_gradio.py`)**: Lightweight Gradio upload-and-score interface reporting malignancy probability, decision, runtime, and warnings.
+  ```bash
+  cd ui
+  python app_gradio.py                       # http://127.0.0.1:7860
+  ```
+* **Offline Results Viewer (`discrimination_module/ui/results_viewer/`)**: Streamlit app for reviewing saved `discriminate` / `pipeline` outputs (`SelfAttention/` NIfTI heatmaps + prediction CSV) with opacity, threshold, per-head/averaged attention, and TP/TN/FP/FN filtering. See [`discrimination_module/ui/results_viewer/README.md`](discrimination_module/ui/results_viewer/README.md).
+  ```bash
+  cd discrimination_module/ui
+  uv sync          # first time only
+  uv run viewer-trans
+  ```
 
 ---
 
@@ -209,49 +226,57 @@ See [`discrimination_module/README.md`](discrimination_module/README.md) for tra
 
 ---
 
-## 🚧Docker [WIP]🚧
+## Docker
 
-A `DOCKERFILE` is provided for running the pipeline and guild training operations in a reproducible container.
+A multi-stage lowercase [`Dockerfile`](Dockerfile) is provided with three build targets:
+
+| Target | Base image | Extras | Default entrypoint / command |
+|---|---|---|---|
+| `runtime-cli` | `python:3.10-slim-bookworm` | `.[report]` | `npc-screen --help` (headless CLI, non-root `appuser`) |
+| `runtime-ui` | `python:3.10-slim-bookworm` | `.[ui,report]` | `streamlit run ui/app_streamlit.py --server.address=0.0.0.0 --server.port=8501` |
+| `train-gpu` | `nvidia/cuda:11.8.0-runtime-ubuntu22.04` | `.[train,report]` | `bash` (CUDA 11.8 training environment) |
 
 ### Build
 
 ```bash
-docker build -t npc-pipeline .
+# Headless CLI image
+docker build --target runtime-cli -t npc-pipeline:cli .
+
+# Streamlit UI + PDF reporting image
+docker build --target runtime-ui -t npc-pipeline:ui .
+
+# CUDA 11.8 training image
+docker build --target train-gpu -t npc-pipeline:train .
 ```
 
 ### Run
 
-Supply three host directories at runtime:
-
-| Flag | Container path | Purpose |
-|------|---------------|---------|
-| `-v <guild_dir>:/guild-home` | `/guild-home` | Guild run database (experiments, scalars, artefacts) |
-| `-v <data_dir>:/data` | `/data` | Patient data — exposed inside the container as `DataDir` |
-| `-v <weights_dir>:/workspace/models_weights` | `/workspace/models_weights` | Pre-trained model weight files |
-
 ```bash
+# Batch CLI screening
+docker run --rm \
+  -v /host/data:/data \
+  -v /host/models_weights:/app/models_weights \
+  npc-pipeline:cli batch \
+    --checkpoint /app/models_weights/rAIdiologist_B01.pt \
+    --models-dir /app/models_weights \
+    -o /data/output \
+    /data/dicom_folder
+
+# Interactive Streamlit PACS UI
+docker run --rm -p 8501:8501 \
+  -e NPC_UPLOAD_ROOT=/data \
+  -v /host/data:/data \
+  -v /host/models_weights:/app/models_weights \
+  npc-pipeline:ui
+
+# GPU training container (Guild AI runs persisted to /guild-home)
 docker run --gpus all -it \
+  -e GUILD_HOME=/guild-home \
   -v /host/guild-home:/guild-home \
   -v /host/data:/data \
-  -v /host/models_weights:/workspace/models_weights \
-  npc-pipeline
+  -v /host/models_weights:/app/models_weights \
+  npc-pipeline:train
 ```
-
-### Guild operations inside the container
-
-```bash
-# Discrimination module
-cd /workspace/discrimination_module
-guild run rAIdiologist:pretrain --yes
-guild run rAIdiologist:train --yes
-guild run rAIdiologist:validation --yes
-
-# Localisation module
-cd /workspace/localisation_module
-guild run localisation:train --yes
-```
-
-Guild stores all run artefacts under `/guild-home`, which persists on your host via the bind-mount.
 
 ---
 
@@ -262,14 +287,41 @@ Guild stores all run artefacts under `/guild-home`, which persists on your host 
 git clone <repo-url>
 cd npc_detection_pipeline
 pip install -e .
+
+# Optional extras:
+#   pip install -e ".[report]"      # Clinical PDF report generation (reportlab)
+#   pip install -e ".[ui,report]"   # Streamlit/Gradio UIs + PDF reporting
+#   pip install -e ".[dev]"         # pytest, pytest-cov, ruff, black
 ```
 
-> **Note:** The `pytorch_med_imaging` (PMI) framework is a required local dependency and must be installed separately from its own repository:
+> **Note:** The `pytorch_med_imaging` (PMI) framework is a required local dependency for full model inference and training and must be installed separately from its own repository:
 > ```bash
 > pip install -e /path/to/pytorch_med_imaging
 > ```
 
-Python ≥ 3.9 and PyTorch ≥ 2.0 are recommended. CUDA-capable GPU is required for training; inference also runs on CPU (slowly).
+Python >= 3.9 and PyTorch >= 2.0 are recommended. A CUDA-capable GPU is required for training; inference also runs on CPU or Apple Silicon (MPS).
+
+---
+
+## Testing & Development
+
+Install development tools and run the test suite and linters locally:
+
+```bash
+pip install -e ".[dev]"
+
+# Run unit, CLI, UI helper, and PDF report tests
+pytest -v
+
+# Filter by marker (unit, report, torch, gpu, private_data)
+pytest -m unit -v
+
+# Lint and formatting checks (configured in pyproject.toml)
+ruff check .
+black --check .
+```
+
+GitHub Actions CI (`.github/workflows/ci.yml`) runs `ruff check .`, `pytest -v` across Python 3.10 and 3.11, and a wheel build + import/CLI smoke test on every push and pull request.
 
 ---
 
@@ -283,28 +335,49 @@ Pre-trained weights are **not bundled** in this repository. See [`models_weights
 
 ```
 npc_detection_pipeline/
-├── cli_inference.py                          # Main CLI entry point
-├── inference_api.py                          # Core inference logic
-├── attention_render.py                       # PNG playback generation
-├── pyproject.toml
-├── models_weights/
-│   ├── checkpoints/NPC_segment_T2WFS_v1.0.pt
-│   ├── Normalization-T2w-fs/                 # Nyul normaliser states
-│   └── rAIdiologist_B01.pt
-├── img/                                      # Repository images
+├── cli_inference.py                          # Main CLI entry point (npc-screen)
+├── inference_api.py                          # Shared screening API & caching
+├── attention_render.py                       # PNG attention playback & contour rendering
+├── data_preparation.py                       # Batch preprocessing helpers
+├── Dockerfile                                # Multi-stage CLI / UI / GPU training image
+├── pyproject.toml                            # Package metadata, extras, pytest/ruff/black config
+├── requirements.txt                          # Core dependencies
+├── .github/
+│   └── workflows/
+│       └── ci.yml                            # GitHub Actions CI (lint, test, package-smoke)
+├── ui/                                       # Web UIs & PACS viewer
+│   ├── app_streamlit.py                      # Clinical Streamlit screening & PACS viewer
+│   ├── app_gradio.py                         # Quick-score Gradio interface
+│   ├── pacs_series_server.py                 # Client-memory PACS series slice server
+│   ├── pacs_viewer/                          # Custom interactive PACS heatmap viewer component
+│   ├── README_UI.md                          # Detailed UI documentation
+│   └── .streamlit/config.toml                # Dark-first PACS theme
+├── utils/
+│   ├── report_gen.py                         # Clinical PDF report generator
+│   └── assets/                               # Bundled report logo & branding assets
+├── tests/                                    # Automated test suite
+│   ├── test_batch_cli.py
+│   ├── test_inference_api_unit.py
+│   ├── test_report_gen.py
+│   └── test_ui_helpers.py
+├── models_weights/                           # NDA-gated model weights (not bundled)
+│   └── instructions-to-obtain-model-weights.md
+├── img/                                      # Documentation images & GIFs
 ├── localisation_module/                      # Segmentation sub-project
 │   ├── README.md
 │   └── loctexthist/
 └── discrimination_module/                    # rAIdiologist sub-project
     ├── README.md
-    └── rAIdiologist/
+    ├── rAIdiologist/
+    └── ui/
+        └── results_viewer/                   # Offline NIfTI results & attention viewer
 ```
 
 ---
 
 ## Citation
 
-If you use this pipeline in your research, please consider citing the  manuscript (TBD).
+If you use this pipeline in your research, please consider citing the manuscript (TBD).
 
 ---
 
@@ -314,8 +387,7 @@ Apache 2.0 — see [LICENSE](LICENSE) for details.
 
 ## Reference
 
-1.  Chan, K. C. A. et al. Analysis of Plasma Epstein–Barr Virus DNA to Screen for Nasopharyngeal Cancer. N Engl J Med 377, 513–522 (2017).
-1. King, A. D. et al. Early Detection of Cancer: Evaluation of MR Imaging Grading Systems in Patients with Suspected Nasopharyngeal Carcinoma. AJNR Am J Neuroradiol 41, 515–521 (2020).
-1. King, A. D. et al. Complementary roles of MRI and endoscopic examination in the early detection of nasopharyngeal carcinoma. Annals of Oncology 30, 977–982 (2019).
-1. King, A. D. et al. Early detection of nasopharyngeal carcinoma: performance of a short contrast-free screening magnetic resonance imaging. JNCI: Journal of the National Cancer Institute 116, 665–672 (2024).
-
+1. Chan, K. C. A. et al. Analysis of Plasma Epstein–Barr Virus DNA to Screen for Nasopharyngeal Cancer. N Engl J Med 377, 513–522 (2017).
+2. King, A. D. et al. Early Detection of Cancer: Evaluation of MR Imaging Grading Systems in Patients with Suspected Nasopharyngeal Carcinoma. AJNR Am J Neuroradiol 41, 515–521 (2020).
+3. King, A. D. et al. Complementary roles of MRI and endoscopic examination in the early detection of nasopharyngeal carcinoma. Annals of Oncology 30, 977–982 (2019).
+4. King, A. D. et al. Early detection of nasopharyngeal carcinoma: performance of a short contrast-free screening magnetic resonance imaging. JNCI: Journal of the National Cancer Institute 116, 665–672 (2024).
