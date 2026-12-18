@@ -2,8 +2,6 @@ import cv2
 import numpy as np
 import SimpleITK as sitk
 import streamlit as st
-import matplotlib.pyplot as plt
-import matplotlib.cm as cm
 from typing import List, Tuple
 import rich
 
@@ -84,10 +82,10 @@ def draw_contour(labeled_segmentation: np.ndarray, width: int = 1, alpha: float 
     # Generate a colormap
     colormap = [
         (0, 0, 0, 0),  # Transparent for label 0 (background)
-        (255, 255, 0, 255),  # Red for label 1
+        (255, 255, 0, 255),  # Yellow for label 1 (high contrast against MRI and JET)
         (0, 255, 0, 255),  # Green for label 2
         (0, 0, 255, 255),  # Blue for label 3
-        (255, 255, 0, 255),  # Cyan for label 4
+        (0, 255, 255, 255),  # Cyan for label 4
         (255, 0, 255, 255),  # Magenta for label 5
         (255, 55, 25, 255),  # Light Orange for label 6
         (128, 0, 0, 255),  # Dark Red for label 7
@@ -199,7 +197,7 @@ def crop_image_to_segmentation_sitk(mri_image: sitk.Image,
     if mri_image.GetDimension() != seg_image.GetDimension():
         raise ValueError("MRI and segmentation images must have the same dimension.")
     if not all([a == b for a, b in zip(mri_image.GetSize(), seg_image.GetSize())]):
-        raise ValueError("MRI and segmetnation images must have the same size!")
+        raise ValueError("MRI and segmentation images must have the same size!")
 
     # Compute the bounding box using LabelShapeStatisticsImageFilter
     label_shape_filter = sitk.LabelShapeStatisticsImageFilter()
