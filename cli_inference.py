@@ -1374,6 +1374,339 @@ def batch_cmd(
         sys.exit(1)
 
 
+# ---------------------------------------------------------------------------
+# PACS subcommands (lazy imports keep CLI startup fast & heavy-stack-free)
+# ---------------------------------------------------------------------------
+
+def _pacs_client_for(profile_name: Optional[str], config_path: Optional[Path]):
+    from pacs.adapters import create_pacs_client
+    from pacs.config import get_pacs_profile
+
+    prof = get_pacs_profile(name=profile_name, config_path=config_path)
+    return prof, create_pacs_client(prof)
+
+
+@cli.group("pacs")
+def pacs_group() -> None:
+    """Query, retrieve, listen, and screen studies via PACS (DICOMweb / DIMSE)."""
+
+
+@pacs_group.command("echo")
+@click.option("--profile", "profile_name", default=None, help="PACS profile name from config.")
+@click.option("--config", "config_path", type=click.Path(path_type=Path), default=None, help="Path to PACS YAML config.")
+@click.option("--json", "as_json", is_flag=True, help="Output result as JSON.")
+def pacs_echo(profile_name: Optional[str], config_path: Optional[Path], as_json: bool) -> None:
+    """Verify PACS connectivity (C-ECHO / DICOMweb / Orthanc REST)."""
+    from dataclasses import asdict
+    from pacs.models import PacsError
+
+    try:
+        _prof, client = _pacs_client_for(profile_name, config_path)
+        res = client.echo()
+    except PacsError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if as_json:
+        click.echo(json.dumps(asdict(res), indent=2))
+    else:
+        status_label = "OK" if res.ok else "FAILED"
+        click.echo(f"[{status_label}] profile={res.profile} protocol={res.protocol} latency={res.latency_ms:.1f}ms: {res.message}")
+
+    if not res.ok:
+        sys.exit(1)
+
+
+@pacs_group.command("search")
+@click.option("--profile", "profile_name", default=None, help="PACS profile name from config.")
+@click.option("--config", "config_path", type=click.Path(path_type=Path), default=None, help="Path to PACS YAML config.")
+@click.option("--patient-id", default="", help="PatientID filter.")
+@click.option("--patient-name", default="", help="PatientName filter.")
+@click.option("--accession", "accession_number", default="", help="AccessionNumber filter.")
+@click.option("--study-date", default="", help="StudyDate filter (YYYYMMDD or range).")
+@click.option("--modality", default="MR", help="Modality filter (default: MR).")
+@click.option("--study-uid", default="", help="When given, list series inside this StudyInstanceUID.")
+@click.option("--limit", default=50, show_default=True, type=int, help="Maximum studies to return.")
+@click.option("--json", "as_json", is_flag=True, help="Output results as JSON.")
+def pacs_search(
+    profile_name: Optional[str],
+    config_path: Optional[Path],
+    patient_id: str,
+    patient_name: str,
+    accession_number: str,
+    study_date: str,
+    modality: str,
+    study_uid: str,
+    limit: int,
+    as_json: bool,
+) -> None:
+    """Search PACS studies, or list series for ``--study-uid`` with T2w-fs flags."""
+    from dataclasses import asdict
+    from pacs.models import PacsError
+
+    try:
+        _prof, client = _pacs_client_for(profile_name, config_path)
+        if study_uid:
+            series = client.find_series(study_uid)
+            if as_json:
+                click.echo(json.dumps([asdict(s) for s in series], indent=2))
+            elif not series:
+                click.echo(f"No series found for study {study_uid}.")
+            else:
+                for s in series:
+                    t2_tag = "[T2w-fs]" if s.is_t2w_fs else "[      ]"
+                    click.echo(
+                        f"{t2_tag} #{s.series_number or '?':>3} | {s.modality or '?':<4} | "
+                        f"n={s.num_instances:>4} | {s.series_description or '(no description)'} | "
+                        f"uid={s.series_instance_uid}"
+                    )
+            return
+
+        studies = client.find_studies(
+            patient_id=patient_id,
+            patient_name=patient_name,
+            accession_number=accession_number,
+            study_date=study_date,
+            modality=modality,
+            limit=limit,
+        )
+    except PacsError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if as_json:
+        click.echo(json.dumps([asdict(st) for st in studies], indent=2))
+    elif not studies:
+        click.echo("No matching studies found.")
+    else:
+        for st in studies:
+            mods = ",".join(st.modalities) if st.modalities else "?"
+            click.echo(
+                f"{st.study_date or '????????'} | {mods:<6} | series={st.num_series:>2} | "
+                f"acc={st.accession_number or '-':<12} | {st.study_description or '(no description)'} | "
+                f"uid={st.study_instance_uid}"
+            )
+
+
+@pacs_group.command("pull")
+@click.argument("study_uid")
+@click.option("--series-uid", default="", help="Specific SeriesInstanceUID (defaults to first T2w-fs series).")
+@click.option("--profile", "profile_name", default=None, help="PACS profile name from config.")
+@click.option("--config", "config_path", type=click.Path(path_type=Path), default=None, help="Path to PACS YAML config.")
+@click.option("--output-dir", type=click.Path(path_type=Path), default=None, help="Persist pulled DICOMs in DIR instead of an ephemeral temp dir.")
+@click.option("--screen", is_flag=True, help="Run NPC screening on the pulled series.")
+@click.option("--checkpoint", type=click.Path(path_type=Path), default=None, help="rAIdiologist checkpoint path.")
+@click.option("--models-dir", type=click.Path(path_type=Path), default=None, help="Directory with Normalization-T2w-fs & segmentation checkpoints.")
+@click.option("--dual-crop", is_flag=True, help="Enable dual-crop inference mode.")
+@click.option("--export-dcm", type=click.Path(path_type=Path), default=None, help="Export DICOM Secondary Capture / SEG / PDF into DIR.")
+@click.option("--push", is_flag=True, help="Push exported DICOM results back to PACS (requires profile allow_push=True).")
+@click.option("--push-pdf", is_flag=True, help="Include Encapsulated PDF report in DICOM export/push.")
+@click.option("--push-sc", is_flag=True, help="Include Secondary Capture in DICOM export/push.")
+@click.option("--push-seg", is_flag=True, help="Include DICOM SEG in DICOM export/push.")
+@click.option("--json", "as_json", is_flag=True, help="Output result summary as JSON.")
+def pacs_pull(
+    study_uid: str,
+    series_uid: str,
+    profile_name: Optional[str],
+    config_path: Optional[Path],
+    output_dir: Optional[Path],
+    screen: bool,
+    checkpoint: Optional[Path],
+    models_dir: Optional[Path],
+    dual_crop: bool,
+    export_dcm: Optional[Path],
+    push: bool,
+    push_pdf: bool,
+    push_sc: bool,
+    push_seg: bool,
+    as_json: bool,
+) -> None:
+    """Pull a DICOM series from PACS and optionally run NPC screening / DICOM push-back."""
+    from pacs.models import PacsError
+
+    try:
+        prof, client = _pacs_client_for(profile_name, config_path)
+    except PacsError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    if push and not prof.allow_push:
+        raise click.ClickException(
+            f"Refusing --push: profile {prof.name!r} has allow_push=False. "
+            "Set allow_push: true in PACS config to opt in."
+        )
+
+    if (export_dcm is not None or push) and not screen:
+        raise click.ClickException("--export-dcm and --push require --screen.")
+
+    pull_res = None
+    try:
+        target_series_uid = series_uid.strip()
+        if not target_series_uid:
+            series_list = client.find_series(study_uid)
+            t2_candidates = [s for s in series_list if s.is_t2w_fs]
+            if not t2_candidates:
+                raise click.ClickException(
+                    f"No T2w-fs series found in study {study_uid}; pass --series-uid explicitly."
+                )
+            target_series_uid = t2_candidates[0].series_instance_uid
+
+        pull_res = client.pull_series(study_uid, target_series_uid, dest_dir=output_dir)
+
+        payload: dict[str, Any] = {
+            "profile": prof.name,
+            "study_instance_uid": pull_res.study_instance_uid,
+            "series_instance_uid": pull_res.series_instance_uid,
+            "num_files": len(pull_res.files),
+            "ephemeral": pull_res.ephemeral,
+            "dicom_dir": str(pull_res.dicom_dir) if not pull_res.ephemeral else None,
+        }
+
+        if screen:
+            import inference_api as api
+
+            res = api.run_inference(
+                [pull_res.dicom_dir],
+                normalize=True,
+                localize=True,
+                rai_dual_crop_inference=dual_crop,
+                with_attention=True,
+                checkpoint=checkpoint,
+                models_dir=models_dir,
+                series_uid=target_series_uid,
+            )
+            payload["screening"] = {
+                "case_id": res.case_id,
+                "score": res.score,
+                "decision": res.decision,
+                "label": res.label,
+                "device": res.device,
+                "elapsed_s": res.elapsed_s,
+            }
+
+            if export_dcm is not None or push:
+                try:
+                    from pacs import dicom_export  # type: ignore[attr-defined]
+                except (ImportError, AttributeError) as exc:
+                    raise click.ClickException(
+                        f"DICOM export/push requested but pacs.dicom_export is unavailable: {exc}"
+                    ) from exc
+
+                any_flag = push_pdf or push_sc or push_seg
+                include_sc = push_sc or not any_flag
+                include_seg = push_seg or not any_flag
+                include_pdf = push_pdf
+
+                with tempfile.TemporaryDirectory(prefix="npc_pacs_export_") as tmp_export:
+                    export_dir = Path(export_dcm) if export_dcm is not None else Path(tmp_export)
+                    export_dir.mkdir(parents=True, exist_ok=True)
+                    exported_files = dicom_export.export_screening_artifacts(
+                        res,
+                        source_dicom_dir=pull_res.dicom_dir,
+                        output_dir=export_dir,
+                        series_prefix=prof.push_series_prefix,
+                        include_sc=include_sc,
+                        include_seg=include_seg,
+                        include_pdf=include_pdf,
+                    )
+                    if export_dcm is not None:
+                        payload["exported_files"] = [str(p) for p in exported_files]
+                    if push:
+                        push_res = client.push_instances(exported_files, dry_run=False)
+                        payload["push"] = {
+                            "ok": push_res.ok,
+                            "pushed_count": push_res.pushed_count,
+                            "message": push_res.message,
+                        }
+
+        if as_json:
+            click.echo(json.dumps(payload, indent=2))
+        else:
+            loc = str(pull_res.dicom_dir) if not pull_res.ephemeral else "(ephemeral, cleaned)"
+            click.echo(
+                f"Pulled {len(pull_res.files)} file(s) for series {pull_res.series_instance_uid} [{loc}]"
+            )
+            if "screening" in payload:
+                sc = payload["screening"]
+                click.echo(f"Screening: P(malignant)={sc['score']:.3f} -> {sc['label']}")
+            if "push" in payload:
+                click.echo(f"Push: {payload['push']['message']}")
+    except PacsError as exc:
+        raise click.ClickException(str(exc)) from exc
+    finally:
+        if pull_res is not None:
+            pull_res.cleanup()
+
+
+@pacs_group.command("listen")
+@click.option("--profile", "profile_name", default=None, help="PACS profile name from config.")
+@click.option("--config", "config_path", type=click.Path(path_type=Path), default=None, help="Path to PACS YAML config.")
+@click.option("--port", type=int, default=None, help="SCP listen port (defaults to profile scp_port).")
+@click.option("--ae-title", default=None, help="SCP AE Title (defaults to profile scp_ae_title).")
+@click.option("--study-timeout", type=float, default=10.0, show_default=True, help="Seconds of quiet before marking an incoming study ready.")
+@click.option("--auto-screen", is_flag=True, help="Automatically screen ready studies containing a T2w-fs series.")
+@click.option("--checkpoint", type=click.Path(path_type=Path), default=None, help="rAIdiologist checkpoint path.")
+@click.option("--models-dir", type=click.Path(path_type=Path), default=None, help="Directory with Normalization-T2w-fs & segmentation checkpoints.")
+def pacs_listen(
+    profile_name: Optional[str],
+    config_path: Optional[Path],
+    port: Optional[int],
+    ae_title: Optional[str],
+    study_timeout: float,
+    auto_screen: bool,
+    checkpoint: Optional[Path],
+    models_dir: Optional[Path],
+) -> None:
+    """Start a DICOM C-STORE SCP listener for inbound studies."""
+    from pacs.config import get_pacs_profile
+    from pacs.models import PacsError
+    from pacs.scp_listener import DicomReceiveSCP, ReceiveWorklist
+
+    try:
+        prof = get_pacs_profile(name=profile_name, config_path=config_path)
+    except PacsError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    listen_port = port if port is not None else prof.scp_port
+    listen_ae = ae_title if ae_title is not None else prof.scp_ae_title
+    worklist = ReceiveWorklist()
+
+    def _on_ready(item) -> None:
+        click.echo(
+            f"[READY] study={item.study_instance_uid} instances={item.received_instances} "
+            f"has_t2w_fs={item.has_t2w_fs} patient={item.patient_id_redacted or '-'}"
+        )
+        if not auto_screen:
+            return
+        if not item.has_t2w_fs:
+            worklist.mark_status(item.study_instance_uid, "completed", error="No T2w-fs series")
+            return
+        worklist.mark_status(item.study_instance_uid, "screening")
+        try:
+            import inference_api as api
+
+            res = api.run_inference(
+                [item.dicom_dir],
+                normalize=True,
+                localize=True,
+                checkpoint=checkpoint,
+                models_dir=models_dir,
+            )
+            worklist.mark_status(item.study_instance_uid, "completed")
+            click.echo(f"[SCREENED] study={item.study_instance_uid} score={res.score:.3f} ({res.label})")
+        except Exception as exc:
+            worklist.mark_status(item.study_instance_uid, "failed", error=str(exc))
+            click.echo(f"[FAILED] study={item.study_instance_uid}: {exc}", err=True)
+
+    scp = DicomReceiveSCP(
+        port=listen_port,
+        ae_title=listen_ae,
+        study_timeout_s=study_timeout,
+        worklist=worklist,
+        on_study_ready=_on_ready,
+    )
+    click.echo(f"Starting C-STORE SCP on port {listen_port} (AE={listen_ae}, timeout={study_timeout}s)...")
+    try:
+        scp.start(block=True)
+    except PacsError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 if __name__ == '__main__':

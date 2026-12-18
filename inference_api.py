@@ -201,7 +201,8 @@ def get_series_hash(files: List[Path]) -> str:
 # Temp directory cleanup
 # --------------------------------------------------------------------------------------------------
 TEMP_DIR_PREFIXES = (
-    "npc_up_", "npc_scan_", "npc_seg_", "npc_ui_", "npc_batch_", "npc_report_", "npc_segzip_"
+    "npc_up_", "npc_scan_", "npc_seg_", "npc_ui_", "npc_batch_", "npc_report_", "npc_segzip_",
+    "npc_pacs_pull_",
 )
 _PID_MARKER = ".npc_pid"
 MAX_ZIP_FILES = 5000
