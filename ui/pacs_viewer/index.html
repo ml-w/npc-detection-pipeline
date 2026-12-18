@@ -217,8 +217,22 @@
     image-rendering: auto;
   }
 
-  .vp-hud {
+  .vp-hud-bar {
     position: absolute;
+    left: 8px;
+    right: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .vp-hud-bar.top { top: 8px; }
+  .vp-hud-bar.bottom { bottom: 8px; }
+
+  .vp-hud {
     pointer-events: none;
     font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-variant-numeric: tabular-nums;
@@ -228,17 +242,18 @@
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.92);
     padding: 3px 6px;
     border-radius: 4px;
-    background: rgba(11, 13, 17, 0.52);
-    max-width: 70%;
+    background: rgba(11, 13, 17, 0.58);
+    min-width: 0;
+    flex: 0 1 auto;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .hud-tl { top: 8px; left: 8px; }
-  .hud-tr { top: 8px; right: 8px; text-align: right; color: rgba(186, 194, 210, 0.9); }
-  .hud-bl { bottom: 8px; left: 8px; display: flex; align-items: center; gap: 6px; }
-  .hud-br { bottom: 8px; right: 8px; text-align: right; color: rgba(166, 176, 194, 0.88); }
+  .hud-tl { text-align: left; }
+  .hud-tr { text-align: right; color: rgba(186, 194, 210, 0.9); flex-shrink: 1; }
+  .hud-bl { display: flex; align-items: center; gap: 6px; }
+  .hud-br { text-align: right; color: rgba(166, 176, 194, 0.88); flex-shrink: 0; }
 
   .hud-pill {
     display: inline-block;
@@ -647,19 +662,27 @@
       <div id="single-stage" class="view-stage">
         <div class="vp-frame" id="frame-plain" title="Drag horizontally for Window Width, vertically for Window Level; double-click to reset">
           <canvas id="canvas-plain"></canvas>
-          <div class="vp-hud hud-tl" id="hud-plain-tl">MRI · Slice 0 / 0</div>
-          <div class="vp-hud hud-tr" id="hud-plain-tr">W/L --</div>
-          <div class="vp-hud hud-bl" id="hud-plain-bl">(x, y)</div>
-          <div class="vp-hud hud-br" id="hud-plain-br">Cache 0/0</div>
+          <div class="vp-hud-bar top">
+            <div class="vp-hud hud-tl" id="hud-plain-tl">MRI · Slice 0 / 0</div>
+            <div class="vp-hud hud-tr" id="hud-plain-tr">W/L --</div>
+          </div>
+          <div class="vp-hud-bar bottom">
+            <div class="vp-hud hud-bl" id="hud-plain-bl">(x, y)</div>
+            <div class="vp-hud hud-br" id="hud-plain-br">Cache 0/0</div>
+          </div>
           <div class="vp-loading" id="load-plain">Loading slice...</div>
         </div>
 
         <div class="vp-frame" id="frame-overlay" title="Drag horizontally for Window Width, vertically for Window Level; double-click to reset">
           <canvas id="canvas-overlay"></canvas>
-          <div class="vp-hud hud-tl" id="hud-ov-tl">Attention · Slice 0 / 0</div>
-          <div class="vp-hud hud-tr" id="hud-ov-tr">Turbo · Mean</div>
-          <div class="vp-hud hud-bl" id="hud-ov-bl">(x, y)</div>
-          <div class="vp-hud hud-br" id="hud-ov-br">Cache 0/0</div>
+          <div class="vp-hud-bar top">
+            <div class="vp-hud hud-tl" id="hud-ov-tl">Attention · Slice 0 / 0</div>
+            <div class="vp-hud hud-tr" id="hud-ov-tr">Turbo · Mean</div>
+          </div>
+          <div class="vp-hud-bar bottom">
+            <div class="vp-hud hud-bl" id="hud-ov-bl">(x, y)</div>
+            <div class="vp-hud hud-br" id="hud-ov-br">Cache 0/0</div>
+          </div>
           <div class="vp-loading" id="load-overlay">Loading slice...</div>
         </div>
       </div>
