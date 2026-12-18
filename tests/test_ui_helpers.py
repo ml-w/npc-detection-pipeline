@@ -15,6 +15,9 @@ for p in (str(REPO_ROOT), str(UI_DIR), str(VIEWER_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+pytest.importorskip("streamlit")
+pytest.importorskip("cv2")
+
 import app_streamlit  # noqa: E402
 import image_utils  # noqa: E402
 

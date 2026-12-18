@@ -649,6 +649,53 @@ class TestDataPreparationAndLocalisation:
         loctexthist_net.UNetLocTexHistDeeper = lambda *a, **k: None
         monkeypatch.setitem(sys.modules, "loctexthist.config.network", loctexthist_net)
 
+        if importlib.util.find_spec("mnts") is None:
+            import logging as _logging
+            import re as _re
+
+            mnts_pkg = types.ModuleType("mnts")
+            mnts_utils = types.ModuleType("mnts.utils")
+            def _fake_get_unique_ids(names, pat=r"[A-Za-z]*\d+", return_dict=False):
+                by_id = {}
+                for n in names:
+                    p = Path(n)
+                    m = _re.search(pat, p.name)
+                    if m:
+                        by_id.setdefault(m.group(0), []).append(p)
+                return by_id if return_dict else sorted(by_id.keys())
+
+            mnts_utils.get_unique_IDs = _fake_get_unique_ids
+            mnts_utils.get_fnames_by_IDs = lambda names, ids, pat=r"[A-Za-z]*\d+": [
+                n for n in names if any(str(i) in str(n) for i in ids)
+            ]
+            mnts_logger_mod = types.ModuleType("mnts.mnts_logger")
+
+            class _FakeMNTSLogger:
+                def __init__(self, *a, **k):
+                    self._log = _logging.getLogger("fake_mnts")
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def __getattr__(self, name):
+                    return getattr(self._log, name)
+
+            mnts_logger_mod.MNTSLogger = _FakeMNTSLogger
+            mnts_filters = types.ModuleType("mnts.filters")
+            mnts_filters.MNTSFilterGraph = object
+            mnts_scripts = types.ModuleType("mnts.scripts")
+            mnts_norm = types.ModuleType("mnts.scripts.normalization")
+            mnts_norm.run_graph_inference = lambda argv: None
+            monkeypatch.setitem(sys.modules, "mnts", mnts_pkg)
+            monkeypatch.setitem(sys.modules, "mnts.utils", mnts_utils)
+            monkeypatch.setitem(sys.modules, "mnts.mnts_logger", mnts_logger_mod)
+            monkeypatch.setitem(sys.modules, "mnts.filters", mnts_filters)
+            monkeypatch.setitem(sys.modules, "mnts.scripts", mnts_scripts)
+            monkeypatch.setitem(sys.modules, "mnts.scripts.normalization", mnts_norm)
+
         sys.modules.pop("loctexthist.cli.progress_manager", None)
         sys.modules.pop("loctexthist.utils.img_proc", None)
         sys.modules.pop("loctexthist.cli.cli_inference", None)
