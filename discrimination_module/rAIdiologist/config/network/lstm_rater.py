@@ -1,5 +1,7 @@
-from typing import Optional, Union, Any
+import math
+from typing import Optional, Sequence, Tuple, Union, Any
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -572,3 +574,139 @@ class TransformerEncoderLayerWithAttn(nn.TransformerEncoderLayer):
         den = F.avg_pool2d(mask, kernel_size=3, stride=1, padding=1, count_include_pad=True)
         filled = torch.where(mask.bool(), flat, num / den.clamp_min(1e-12))
         return filled.reshape(B, C, s, Hc, Wc).permute(0, 1, 3, 4, 2)
+
+    @staticmethod
+    def shift_inplane_replicate(x: torch.Tensor, dy: int, dx: int) -> torch.Tensor:
+        r"""Translate ``(B x C x H x W x S)`` in-plane by ``(dy, dx)`` using replicate edge padding.
+
+        Positive ``dy`` shifts image content downward (``out[:, :, dy:, :] = x[:, :, :-dy, :]``) and pads
+        the top border by replicating row ``0``; negative ``dy`` shifts upward and replicates row ``-1``.
+        Replicate padding avoids artificial zero-step edges on Nyul-normalised volumes. ``S`` is untouched.
+        """
+        _, _, H, W, _ = x.shape
+        out = x
+        if dy > 0:
+            dy_c = min(dy, H - 1)
+            pad = out[:, :, :1, :, :].expand(-1, -1, dy_c, -1, -1)
+            out = torch.cat([pad, out[:, :, : H - dy_c, :, :]], dim=2)
+        elif dy < 0:
+            k = min(-dy, H - 1)
+            pad = out[:, :, -1:, :, :].expand(-1, -1, k, -1, -1)
+            out = torch.cat([out[:, :, k:, :, :], pad], dim=2)
+        if dx > 0:
+            dx_c = min(dx, W - 1)
+            pad = out[:, :, :, :1, :].expand(-1, -1, -1, dx_c, -1)
+            out = torch.cat([pad, out[:, :, :, : W - dx_c, :]], dim=3)
+        elif dx < 0:
+            k = min(-dx, W - 1)
+            pad = out[:, :, :, -1:, :].expand(-1, -1, -1, k, -1)
+            out = torch.cat([out[:, :, :, k:, :], pad], dim=3)
+        return out
+
+    @staticmethod
+    def adaptive_pool_centers(n_in: int, n_out: int, img_size: int) -> np.ndarray:
+        r"""Exact receptive-field center coordinates (in ``[0, img_size]`` pixels) for PyTorch
+        ``AdaptiveMaxPool(n_in -> n_out)``.
+
+        For ``SWRAN_Block`` on ``320x320`` (5 stride-2 pools -> ``n_in=10``, ``n_out=8``), returns
+        ``[32, 64, 96, 128, 192, 224, 256, 288]`` rather than uniform ``[20..300]``.
+        """
+        n_in = max(1, int(n_in))
+        n_out = max(1, int(n_out))
+        stride = float(img_size) / float(n_in)
+        centers = []
+        for i in range(n_out):
+            a = math.floor(i * n_in / n_out)
+            b = math.ceil((i + 1) * n_in / n_out)
+            centers.append(0.5 * (a + b) * stride)
+        return np.asarray(centers, dtype=np.float32)
+
+    @staticmethod
+    def _resample_exact_rf(
+        sa_coarse: torch.Tensor,
+        y_centers: np.ndarray,
+        x_centers: np.ndarray,
+        H: int,
+        W: int,
+    ) -> torch.Tensor:
+        r"""Separable exact piecewise-linear resampling of ``(1, L, h, w, S)`` onto ``(L, H, W, S)``."""
+        _, L, h, w, S = sa_coarse.shape
+        dev = sa_coarse.device
+        py = np.arange(H, dtype=np.float32) + 0.5
+        px = np.arange(W, dtype=np.float32) + 0.5
+        uy = np.interp(py, y_centers, np.arange(h, dtype=np.float32))
+        ux = np.interp(px, x_centers, np.arange(w, dtype=np.float32))
+        gy = torch.from_numpy((2.0 * uy / max(1, h - 1) - 1.0).astype(np.float32)).to(dev)
+        gx = torch.from_numpy((2.0 * ux / max(1, w - 1) - 1.0).astype(np.float32)).to(dev)
+        yy, xx = torch.meshgrid(gy, gx, indexing='ij')
+        grid = torch.stack([xx, yy], dim=-1).unsqueeze(0)  # (1, H, W, 2)
+
+        flat = sa_coarse[0].permute(0, 3, 1, 2).reshape(L * S, 1, h, w).float()
+        up = F.grid_sample(
+            flat,
+            grid.expand(L * S, -1, -1, -1),
+            mode='bilinear',
+            padding_mode='border',
+            align_corners=True,
+        )
+        return up.reshape(L, S, H, W).permute(0, 2, 3, 1)
+
+    @staticmethod
+    def sa_from_shifted_playbacks(
+        playbacks_and_shifts: Sequence[Tuple[torch.Tensor, Tuple[int, int]]],
+        in_tensor: Union[torch.Size, torch.Tensor],
+        grid_size: dict,
+        *,
+        cnn_stride: int = 32,
+    ) -> Tuple[tio.ScalarImage, tio.ScalarImage]:
+        r"""Fuse multiple independent single-view shifted playbacks onto ``(H, W, S)`` using exact RF coordinates.
+
+        Each item in ``playbacks_and_shifts`` is ``(playback, (dy, dx))`` where ``playback`` was recorded from
+        a single-view pass on ``shift_inplane_replicate(x, dy, dx)``. Each pass is resampled onto ``(H, W)`` at
+        its true ``AdaptiveMaxPool`` receptive-field centers ``v0_centers - shift`` and averaged across shifts.
+        """
+        if not playbacks_and_shifts:
+            raise ValueError("playbacks_and_shifts must be non-empty")
+
+        if isinstance(in_tensor, torch.Tensor):
+            device = in_tensor.device
+            shape = in_tensor.shape
+        elif isinstance(in_tensor, (tuple, torch.Size, list)):
+            device = torch.device('cuda') if torch.cuda.is_available() else torch.device('cpu')
+            shape = in_tensor
+        else:
+            raise RuntimeError(f"Incorrect type {type(in_tensor) = }. Expect torch.Tensor or shape")
+
+        H, W = int(shape[-3]), int(shape[-2])
+        h, w, s = int(grid_size['h']), int(grid_size['w']), int(grid_size['s'])
+        n_in_h = max(1, H // max(1, int(cnn_stride)))
+        n_in_w = max(1, W // max(1, int(cnn_stride)))
+        base_y = TransformerEncoderLayerWithAttn.adaptive_pool_centers(n_in_h, h, H)
+        base_x = TransformerEncoderLayerWithAttn.adaptive_pool_centers(n_in_w, w, W)
+
+        pred_acc: Optional[torch.Tensor] = None
+        conf_acc: Optional[torch.Tensor] = None
+        for playback, (dy, dx) in playbacks_and_shifts:
+            pb = playback.to(device)
+            pred_coarse = rearrange(pb[:, :, 0, 2:], 'b c (s w h) -> b c h w s', h=h, w=w, s=s)
+            conf_coarse = rearrange(pb[:, :, 1, 2:], 'b c (s w h) -> b c h w s', h=h, w=w, s=s)
+            pred_up = TransformerEncoderLayerWithAttn._resample_exact_rf(
+                pred_coarse, base_y - float(dy), base_x - float(dx), H, W
+            )
+            conf_up = TransformerEncoderLayerWithAttn._resample_exact_rf(
+                conf_coarse, base_y - float(dy), base_x - float(dx), H, W
+            )
+            pred_acc = pred_up if pred_acc is None else (pred_acc + pred_up)
+            conf_acc = conf_up if conf_acc is None else (conf_acc + conf_up)
+
+        n_passes = float(len(playbacks_and_shifts))
+        pred_acc = pred_acc / n_passes
+        conf_acc = conf_acc / n_passes
+
+        pred_max = pred_acc.max()
+        pred_norm = (pred_acc / pred_max * 1000.0) if float(pred_max) > 0 else torch.zeros_like(pred_acc)
+        conf_max = conf_acc.max()
+        conf_norm = (conf_acc / conf_max * 1000.0) if float(conf_max) > 0 else torch.zeros_like(conf_acc)
+        resized_sa_pred = tio.ScalarImage(tensor=pred_norm.type(torch.int16).cpu())
+        resized_sa_conf = tio.ScalarImage(tensor=conf_norm.type(torch.int16).cpu())
+        return resized_sa_pred, resized_sa_conf

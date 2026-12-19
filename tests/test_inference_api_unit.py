@@ -769,3 +769,82 @@ class TestDataPreparationAndLocalisation:
         loc_cli_src = (REPO_ROOT / "localisation_module/loctexthist/cli/cli_inference.py").read_text(encoding="utf-8")
         assert "create_temp_dir_for_inference(id_file or id_list, id_globber, source_probmap_dir)" in loc_cli_src
         assert 'progress_manager.intermediate_dir / "Growth_output"' in loc_cli_src
+
+
+class TestShiftedDualCropApproach1a:
+    def test_forward_approach_1a_keeps_unshifted_score_and_fuses_shifted_playbacks(self, monkeypatch):
+        class _NoGrad:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        torch_stub = types.ModuleType("torch")
+        torch_stub.no_grad = _NoGrad
+        monkeypatch.setitem(sys.modules, "torch", torch_stub)
+
+        shift_calls = []
+
+        class _FakeAttnCls:
+            @staticmethod
+            def shift_inplane_replicate(x, dy, dx):
+                shift_calls.append((dy, dx))
+                return ("shifted", dy, dx, x)
+
+        lstm_mod = types.ModuleType("rAIdiologist.config.network.lstm_rater")
+        lstm_mod.TransformerEncoderLayerWithAttn = _FakeAttnCls
+        monkeypatch.setitem(sys.modules, "rAIdiologist", types.ModuleType("rAIdiologist"))
+        monkeypatch.setitem(sys.modules, "rAIdiologist.config", types.ModuleType("rAIdiologist.config"))
+        monkeypatch.setitem(sys.modules, "rAIdiologist.config.network", types.ModuleType("rAIdiologist.config.network"))
+        monkeypatch.setitem(sys.modules, "rAIdiologist.config.network.lstm_rater", lstm_mod)
+
+        captured_fusion = {}
+
+        def fake_shifted_attn(pbs_and_shifts, in_tensor, grid, cnn_stride=32):
+            captured_fusion["pbs_and_shifts"] = pbs_and_shifts
+            captured_fusion["grid"] = grid
+            captured_fusion["cnn_stride"] = cnn_stride
+            return np.full((2, 8, 8, 4), 500, dtype=np.int16)
+
+        monkeypatch.setattr(api, "_shifted_attention_volume", fake_shifted_attn)
+
+        class _FakeNet:
+            _grid_size = (8, 8)
+            _dual_crop_mode = "shifted_16px"
+
+            def __init__(self):
+                self.RECORD_ON = False
+                self.calls = []
+                self._pb = []
+
+            def clean_playback(self):
+                self._pb.clear()
+
+            def get_playback(self):
+                return list(self._pb)
+
+            def __call__(self, x):
+                self.calls.append((x, self.RECORD_ON))
+                if self.RECORD_ON:
+                    self._pb.append(("pb_for", x))
+                    return "shifted_out_ignored"
+                return "unshifted_exact_out"
+
+        class _Tensor:
+            shape = (1, 1, 320, 320, 5)
+
+        net = _FakeNet()
+        tensor = _Tensor()
+        out, attn = api._forward(net, tensor, with_attention=True)
+
+        assert out == "unshifted_exact_out"
+        assert len(net.calls) == 3
+        assert net.calls[0] == (tensor, False)
+        assert net.calls[1][1] is True and net.calls[2][1] is True
+        assert shift_calls == [(-16, -16), (16, 16)]
+        assert [s for _, s in captured_fusion["pbs_and_shifts"]] == [(-16, -16), (16, 16)]
+        assert captured_fusion["cnn_stride"] == 32
+        assert captured_fusion["grid"] == {"h": 8, "w": 8, "s": 4, "views": 1}
+        assert attn.shape == (2, 8, 8, 4)
+        assert net.RECORD_ON is False
+

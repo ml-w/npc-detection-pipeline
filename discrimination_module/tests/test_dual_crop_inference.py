@@ -138,6 +138,37 @@ class TestDualCropInference(unittest.TestCase):
         self.assertTrue(torch.equal(y[:, :, 1:, 2:], x[:, :, :-1, :-2]))
         self._assert_runtime_device(y)
 
+    def test_shift_inplane_replicate_and_exact_rf_fusion(self):
+        # Verify replicate shift (positive & negative) avoids zero edges
+        x = torch.arange(1 * 1 * 6 * 6 * 2, dtype=torch.float, device=_device()).reshape(1, 1, 6, 6, 2) + 10.0
+        y_pos = TransformerEncoderLayerWithAttn.shift_inplane_replicate(x, 2, 1)
+        self.assertTrue(torch.equal(y_pos[:, :, :2, 1:], x[:, :, :1, :-1].expand(-1, -1, 2, -1, -1)))
+        self.assertTrue(torch.equal(y_pos[:, :, 2:, 1:], x[:, :, :-2, :-1]))
+        y_neg = TransformerEncoderLayerWithAttn.shift_inplane_replicate(x, -2, -1)
+        self.assertTrue(torch.equal(y_neg[:, :, :-2, :-1], x[:, :, 2:, 1:]))
+        self.assertTrue(torch.equal(y_neg[:, :, -2:, :-1], x[:, :, -1:, 1:].expand(-1, -1, 2, -1, -1)))
+
+        # Verify exact AdaptiveMaxPool(10 -> 8) centers on 320x320
+        centers = TransformerEncoderLayerWithAttn.adaptive_pool_centers(10, 8, 320)
+        self.assertEqual([float(c) for c in centers], [32.0, 64.0, 96.0, 128.0, 192.0, 224.0, 256.0, 288.0])
+
+        # Verify sa_from_shifted_playbacks returns (L, H, W, S) int16 scaled to 0..1000
+        h, w, s, layers = 8, 8, 4, 2
+        n_tok = 2 + h * w * s
+        pb1 = torch.rand(1, layers, n_tok, n_tok, device=_device())
+        pb2 = torch.rand(1, layers, n_tok, n_tok, device=_device())
+        in_t = torch.zeros(1, 1, 320, 320, s + 1, device=_device())
+        pred_img, conf_img = TransformerEncoderLayerWithAttn.sa_from_shifted_playbacks(
+            [(pb1, (-16, -16)), (pb2, (16, 16))],
+            in_t,
+            {"h": h, "w": w, "s": s},
+            cnn_stride=32,
+        )
+        self.assertEqual(tuple(pred_img.data.shape), (layers, 320, 320, s))
+        self.assertEqual(tuple(conf_img.data.shape), (layers, 320, 320, s))
+        self.assertEqual(pred_img.data.dtype, torch.int16)
+        self.assertEqual(int(pred_img.data.max()), 1000)
+
     # Point 2: training scope guard (must equal master) and inference token/mask formula
     def test_training_flag_on_equals_flag_off(self):
         x = _rand(1, 1, 32, 32, 5)

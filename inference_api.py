@@ -602,6 +602,26 @@ def _attention_volume(playback: torch.Tensor, in_tensor: torch.Tensor, grid: dic
     return pb_pred.data.cpu().numpy()
 
 
+def _shifted_attention_volume(
+    playbacks_and_shifts: Sequence[Tuple[torch.Tensor, Tuple[int, int]]],
+    in_tensor: torch.Tensor,
+    grid: dict,
+    *,
+    cnn_stride: int = 32,
+) -> np.ndarray:
+    """Fused shifted playbacks -> ``(layers, H, W, S)`` int16 via exact-RF coordinate resampling."""
+    try:
+        _ensure_repo_paths()
+        from rAIdiologist.config.network.lstm_rater import TransformerEncoderLayerWithAttn
+    except Exception as exc:
+        raise ModelUnavailableError(
+            f"Attention output needs pytorch_med_imaging (see ui/requirements-real.txt): {exc}") from exc
+    pb_pred, _ = TransformerEncoderLayerWithAttn.sa_from_shifted_playbacks(
+        playbacks_and_shifts, in_tensor, grid, cnn_stride=cnn_stride
+    )
+    return pb_pred.data.cpu().numpy()
+
+
 # --------------------------------------------------------------------------------------------------
 # Model loading (cached)
 # --------------------------------------------------------------------------------------------------
@@ -623,11 +643,13 @@ def load_model(device: torch.device, checkpoint: Optional[Union[str, Path]] = No
     ckpt = Path(checkpoint or DEFAULT_CHECKPOINT).resolve()
     if not ckpt.is_file():                                           # raise the usual error before hashing
         return _load_real_model(ckpt, rai_dual_crop_inference)
-    key = (str(device), get_file_hash(ckpt), bool(rai_dual_crop_inference))
+    # Approach 1a uses the exact same single-view 8x8 model for both single-crop and shifted dual-crop,
+    # avoiding a duplicate ~2.3 GB GPU model copy when toggling dual-crop.
+    key = (str(device), get_file_hash(ckpt))
     with _MODEL_LOCK:
         if key in _MODEL_CACHE:
             return _MODEL_CACHE[key]
-        net = _load_real_model(ckpt, rai_dual_crop_inference)
+        net = _load_real_model(ckpt, rai_dual_crop_inference=False)
         net = net.to(device).eval()
         if len(_MODEL_CACHE) >= _MODEL_MAX:
             _MODEL_CACHE.clear()                # flush models to free VRAM/RAM
@@ -643,7 +665,7 @@ def _load_real_model(checkpoint: Path, rai_dual_crop_inference: bool = False) ->
     except Exception as exc:
         raise ModelUnavailableError(
             f"Real mode needs pytorch_med_imaging (see ui/requirements-real.txt): {exc}") from exc
-    net = create_rAIdiologist_v5_1(rai_dual_crop_inference=rai_dual_crop_inference)
+    net = create_rAIdiologist_v5_1(rai_dual_crop_inference=False)
     # A fresh net is in mode 0, where load_state_dict() forwards to ``net.cnn`` only; the checkpoint's keys are
     # prefixed ``cnn.``/``rnn.``, so nothing would load (and strict=False hides it). Leave mode 0 first; the
     # checkpoint then restores its own ``_mode`` buffer.
@@ -670,6 +692,7 @@ def _load_real_model(checkpoint: Path, rai_dual_crop_inference: bool = False) ->
             f"Checkpoint {checkpoint} does not match the network: {len(result.missing_keys)} missing keys "
             f"(first: {result.missing_keys[0]}).")
     net.requires_grad_(False)
+    net._dual_crop_mode = "shifted_16px" if rai_dual_crop_inference else "off"
     return net
 
 
@@ -766,8 +789,44 @@ def _prepare_tensor(nii_path: Path, seg_path: Optional[Path]):
     return subject["input"].data.float().unsqueeze(0), seg, _network_grid(subject["input"])      # (1, 1, 320, 320, 25)
 
 
+_DUAL_CROP_CNN_STRIDE = 32
+_DUAL_CROP_SHIFTS: Tuple[Tuple[int, int], ...] = ((-16, -16), (16, 16))
+
+
 def _forward(net: nn.Module, tensor: torch.Tensor, with_attention: bool):
     import torch
+    if getattr(net, "_dual_crop_mode", "off") == "shifted_16px":
+        # Approach 1a: exact validated unshifted (0, 0) pass for malignancy score +
+        # two independent in-distribution +-16 px replicate-padded passes for Exact-RF attention.
+        net.RECORD_ON = False
+        net.clean_playback()
+        with torch.no_grad():
+            out = net(tensor)
+        attention = None
+        if with_attention:
+            _ensure_repo_paths()
+            from rAIdiologist.config.network.lstm_rater import TransformerEncoderLayerWithAttn
+
+            playbacks_and_shifts = []
+            for dy, dx in _DUAL_CROP_SHIFTS:
+                shifted = TransformerEncoderLayerWithAttn.shift_inplane_replicate(tensor, dy, dx)
+                net.RECORD_ON = True
+                net.clean_playback()
+                with torch.no_grad():
+                    _ = net(shifted)
+                playback = net.get_playback()
+                if not playback:
+                    raise RuntimeError("Network produced no attention playback during shifted dual-crop pass.")
+                playbacks_and_shifts.append((playback[-1], (dy, dx)))
+                net.clean_playback()
+            grid = {"h": net._grid_size[0], "w": net._grid_size[1], "s": tensor.shape[-1] - 1, "views": 1}
+            attention = _shifted_attention_volume(
+                playbacks_and_shifts, tensor, grid, cnn_stride=_DUAL_CROP_CNN_STRIDE
+            )
+        net.RECORD_ON = False
+        net.clean_playback()
+        return out, attention
+
     net.RECORD_ON = with_attention
     net.clean_playback()
     with torch.no_grad():
@@ -1100,6 +1159,10 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
 
         with _INFER_LOCK:
             try:
+                net._dual_crop_mode = "shifted_16px" if rai_dual_crop_inference else "off"
+            except AttributeError:
+                pass
+            try:
                 out, attention = _forward(net, tensor, with_attention)
             except (RuntimeError, NotImplementedError) as exc:
                 # Some ops are missing on MPS; retry on CPU once instead of failing the user.
@@ -1108,6 +1171,10 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
                 warnings.append(f"MPS failed ({exc}); fell back to CPU.")
                 dev = torch.device("cpu")
                 net = load_model(dev, checkpoint, rai_dual_crop_inference)
+                try:
+                    net._dual_crop_mode = "shifted_16px" if rai_dual_crop_inference else "off"
+                except AttributeError:
+                    pass
                 tensor = tensor.cpu()
                 out, attention = _forward(net, tensor, with_attention)
 
@@ -1123,6 +1190,10 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
             else:
                 segmentation_image = inverse_map_segmentation(seg_full, net_grid, reference)
         progress(1.0, "Done")
+        dual_crop_active = bool(
+            getattr(net, "_dual_crop_mode", "off") == "shifted_16px"
+            or getattr(net, "_dual_view_inference_enabled", lambda: False)()
+        )
         result = InferenceResult(
             case_id=name, score=score, decision=score >= DECISION_THRESHOLD,
             device=str(dev), input_kind=kind, normalized=ran_norm, raw_outputs=raw,
@@ -1131,7 +1202,7 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
             dicom_tags=tags,
             normalized_image=sitk.ReadImage(str(nii)),
             segmentation=segmentation, segmentation_image=segmentation_image,
-            dual_crop=bool(getattr(net, '_dual_view_inference_enabled', lambda: False)()),
+            dual_crop=dual_crop_active,
         )
         # Keyed by the requested device: a result that fell back from MPS to CPU is also served to later MPS requests.
         if use_cache and cache_results:
