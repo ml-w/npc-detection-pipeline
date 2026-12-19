@@ -1804,7 +1804,18 @@ def _render_pacs_source() -> dict:
     if echo_res is not None:
         if getattr(echo_res, "ok", False):
             lat = int(round(float(getattr(echo_res, "latency_ms", 0.0) or 0.0)))
-            info = str(getattr(echo_res, "server_info", "") or getattr(echo_res, "protocol", "") or proto)
+            raw_info = getattr(echo_res, "server_info", None)
+            if isinstance(raw_info, dict):
+                info = str(
+                    raw_info.get("ae_title")
+                    or raw_info.get("name")
+                    or raw_info.get("version")
+                    or raw_info.get("transport")
+                    or getattr(echo_res, "protocol", "")
+                    or proto
+                )
+            else:
+                info = str(raw_info or getattr(echo_res, "protocol", "") or proto)
             pills.append(
                 f'<span class="npc-pacs-pill ok">Connected · {lat} ms · {html.escape(info)}</span>'
             )
