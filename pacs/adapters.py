@@ -837,6 +837,7 @@ def _load_pynetdicom() -> Optional[dict[str, Any]]:
             ALL_TRANSFER_SYNTAXES,
             StoragePresentationContexts,
             VerificationPresentationContexts,
+            build_role,
             evt,
         )
         from pynetdicom.sop_class import (
@@ -850,6 +851,7 @@ def _load_pynetdicom() -> Optional[dict[str, Any]]:
             "ALL_TRANSFER_SYNTAXES": ALL_TRANSFER_SYNTAXES,
             "StoragePresentationContexts": StoragePresentationContexts,
             "VerificationPresentationContexts": VerificationPresentationContexts,
+            "build_role": build_role,
             "evt": evt,
             "StudyRootFind": StudyRootQueryRetrieveInformationModelFind,
             "StudyRootGet": StudyRootQueryRetrieveInformationModelGet,
@@ -1114,6 +1116,48 @@ class DimseAdapter(PacsAdapter):
             assoc.release()
         return out
 
+    def _discover_series_sop_classes(
+        self, study_instance_uid: str, series_instance_uid: str
+    ) -> list[str]:
+        """Query IMAGE-level C-FIND to discover the exact SOPClassUIDs inside a series."""
+        pn = self._require_pynetdicom()
+        from pydicom.dataset import Dataset
+
+        ds = Dataset()
+        ds.QueryRetrieveLevel = "IMAGE"
+        ds.StudyInstanceUID = study_instance_uid
+        ds.SeriesInstanceUID = series_instance_uid
+        ds.SOPInstanceUID = ""
+        ds.SOPClassUID = ""
+
+        ae = pn["AE"](ae_title=self.profile.calling_ae_title)
+        ae.acse_timeout = self.profile.timeout_s
+        ae.dimse_timeout = self.profile.timeout_s
+        ae.network_timeout = self.profile.timeout_s
+        ae.add_requested_context(pn["StudyRootFind"])
+
+        assoc = ae.associate(self.profile.host, self.profile.dimse_port, ae_title=self.profile.ae_title)
+        if not assoc.is_established:
+            return []
+
+        sops: list[str] = []
+        seen: set[str] = set()
+        try:
+            for status, ident in assoc.send_c_find(ds, pn["StudyRootFind"]):
+                if status is None:
+                    break
+                status_code = getattr(status, "Status", None)
+                if status_code in (0xFF00, 0xFF01) and ident is not None:
+                    sop = str(getattr(ident, "SOPClassUID", "") or "").strip()
+                    if sop and sop not in seen:
+                        seen.add(sop)
+                        sops.append(sop)
+        except Exception:
+            return sops
+        finally:
+            assoc.release()
+        return sops
+
     def pull_series(
         self,
         study_instance_uid: str,
@@ -1185,19 +1229,12 @@ class DimseAdapter(PacsAdapter):
                     JPEG2000Lossless,
                     RLELossless,
                 )
-                from pynetdicom import build_role
-                from pynetdicom.sop_class import (
-                    CTImageStorage,
-                    EncapsulatedPDFStorage,
-                    EnhancedMRImageStorage,
-                    LegacyConvertedEnhancedMRImageStorage,
-                    MRImageStorage,
-                    SecondaryCaptureImageStorage,
-                    SegmentationStorage,
-                )
 
-                ae.add_requested_context(pn["StudyRootGet"])
-                ts_list = [
+                build_role_fn = pn.get("build_role")
+                if build_role_fn is None:
+                    from pynetdicom import build_role as build_role_fn
+
+                all_ts = [
                     ExplicitVRLittleEndian,
                     ImplicitVRLittleEndian,
                     ExplicitVRBigEndian,
@@ -1209,44 +1246,102 @@ class DimseAdapter(PacsAdapter):
                     JPEGBaseline8Bit,
                     RLELossless,
                 ]
-                cget_sops = [
-                    MRImageStorage,
-                    EnhancedMRImageStorage,
-                    LegacyConvertedEnhancedMRImageStorage,
-                    CTImageStorage,
-                    SecondaryCaptureImageStorage,
-                    SegmentationStorage,
-                    EncapsulatedPDFStorage,
+                uncompressed_ts = all_ts[:4]
+                core_ts = all_ts[:2]
+
+                # Stay well within the DICOM 128 presentation-context limit (73 total)
+                # while covering MR/CT image SOPs plus common vendor companion objects
+                # (e.g. Philips RawDataStorage ExamCard bundled inside MR series).
+                default_sop_ts: list[tuple[str, list[Any]]] = [
+                    ("1.2.840.10008.5.1.4.1.1.4", all_ts),       # MR Image Storage
+                    ("1.2.840.10008.5.1.4.1.1.4.1", all_ts),     # Enhanced MR Image Storage
+                    ("1.2.840.10008.5.1.4.1.1.4.4", all_ts),     # Legacy Converted Enhanced MR
+                    ("1.2.840.10008.5.1.4.1.1.2", all_ts),       # CT Image Storage
+                    ("1.2.840.10008.5.1.4.1.1.7", all_ts),       # Secondary Capture Image Storage
+                    ("1.2.840.10008.5.1.4.1.1.66", uncompressed_ts),     # Raw Data Storage (e.g. Philips ExamCard)
+                    ("1.2.840.10008.5.1.4.1.1.66.4", uncompressed_ts),   # Segmentation Storage
+                    ("1.2.840.10008.5.1.4.1.1.104.1", uncompressed_ts),  # Encapsulated PDF Storage
+                    ("1.2.840.10008.5.1.4.1.1.4.2", core_ts),    # MR Spectroscopy Storage
+                    ("1.2.840.10008.5.1.4.1.1.11.1", core_ts),   # Grayscale Softcopy Presentation State
+                    ("1.2.840.10008.5.1.4.1.1.88.11", core_ts),  # Basic Text SR Storage
+                    ("1.2.840.10008.5.1.4.1.1.88.22", core_ts),  # Enhanced SR Storage
+                    ("1.2.840.10008.5.1.4.1.1.88.33", core_ts),  # Comprehensive SR Storage
                 ]
-                ext_neg = []
-                for sop in cget_sops:
-                    for ts in ts_list:
-                        ae.add_requested_context(sop, [ts])
-                    ext_neg.append(build_role(sop, scp_role=True))
-                assoc = ae.associate(
-                    self.profile.host,
-                    self.profile.dimse_port,
-                    ae_title=self.profile.ae_title,
-                    ext_neg=ext_neg,
-                    evt_handlers=handlers,
-                )
-                if not assoc.is_established:
-                    raise PacsConnectionError("DIMSE C-GET association failed")
-                failed_subops = 0
-                try:
-                    for status, _ident in assoc.send_c_get(ds_req, pn["StudyRootGet"]):
-                        if status is None:
-                            raise PacsConnectionError("DIMSE C-GET timed out")
-                        failed_subops = max(
-                            failed_subops,
-                            int(getattr(status, "NumberOfFailedSuboperations", 0) or 0),
-                        )
-                finally:
-                    assoc.release()
-                if failed_subops > 0 and len(files) <= 1:
+
+                def _run_cget_attempt(sop_ts_pairs: Sequence[tuple[str, Sequence[Any]]]) -> tuple[int, Optional[int]]:
+                    attempt_ae = pn["AE"](ae_title=self.profile.calling_ae_title)
+                    attempt_ae.acse_timeout = self.profile.timeout_s
+                    attempt_ae.dimse_timeout = self.profile.timeout_s
+                    attempt_ae.network_timeout = self.profile.timeout_s
+                    attempt_ae.add_requested_context(pn["StudyRootGet"])
+                    ext_neg = []
+                    for sop_uid, tss in sop_ts_pairs:
+                        for ts in tss:
+                            attempt_ae.add_requested_context(sop_uid, [ts])
+                        ext_neg.append(build_role_fn(sop_uid, scp_role=True))
+                    assoc = attempt_ae.associate(
+                        self.profile.host,
+                        self.profile.dimse_port,
+                        ae_title=self.profile.ae_title,
+                        ext_neg=ext_neg,
+                        evt_handlers=handlers,
+                    )
+                    if not assoc.is_established:
+                        raise PacsConnectionError("DIMSE C-GET association failed")
+                    failed = 0
+                    final_status: Optional[int] = None
+                    try:
+                        for status, _ident in assoc.send_c_get(ds_req, pn["StudyRootGet"]):
+                            if status is None:
+                                raise PacsConnectionError("DIMSE C-GET timed out")
+                            st_code = getattr(status, "Status", None)
+                            if st_code is not None:
+                                final_status = int(st_code)
+                            failed = max(
+                                failed,
+                                int(getattr(status, "NumberOfFailedSuboperations", 0) or 0),
+                            )
+                    finally:
+                        assoc.release()
+                    return failed, final_status
+
+                failed_subops, last_status = _run_cget_attempt(default_sop_ts)
+                discovered_sops: list[str] = []
+
+                # If the peer failed any sub-operations (e.g. a vendor-private SOP class or
+                # unexpected compressed transfer syntax on a companion object), discover the
+                # exact SOPClassUIDs in this series via IMAGE-level C-FIND and retry once.
+                if failed_subops > 0 or (last_status is not None and last_status >= 0xC000):
+                    discovered_sops = self._discover_series_sop_classes(
+                        study_instance_uid, series_instance_uid
+                    )
+                    if discovered_sops:
+                        for partial in files:
+                            try:
+                                partial.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                        files.clear()
+                        counter[0] = 0
+                        ts_budget = max(1, min(len(all_ts), 127 // len(discovered_sops)))
+                        retry_ts = all_ts[:ts_budget]
+                        retry_pairs = [(sop_uid, retry_ts) for sop_uid in discovered_sops]
+                        failed_subops, last_status = _run_cget_attempt(retry_pairs)
+
+                peer_aborted = last_status is not None and last_status >= 0xC000
+                if peer_aborted or (failed_subops > 0 and len(files) <= 1):
+                    sop_hint = f"; series SOPClassUIDs={discovered_sops}" if discovered_sops else ""
+                    status_hint = f", status=0x{last_status:04x}" if last_status is not None else ""
                     raise PacsError(
                         f"DIMSE C-GET failed on peer ({failed_subops} failed sub-operation(s), "
-                        f"{len(files)} file(s) received) for series {series_instance_uid}"
+                        f"{len(files)} file(s) received{status_hint}) for series {series_instance_uid}{sop_hint}"
+                    )
+                if failed_subops > 0:
+                    _LOG.warning(
+                        "DIMSE C-GET completed with %d failed sub-operation(s) and %d file(s) received for series %s",
+                        failed_subops,
+                        len(files),
+                        series_instance_uid,
                     )
 
             if not files:

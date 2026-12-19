@@ -1099,3 +1099,104 @@ class TestPacsCli:
         items2 = json.loads(res_name.output)
         assert len(items2) == 1
         assert items2[0]["body_part_examined"] == "HEAD AND NECK"
+
+
+def test_dimse_cget_negotiates_raw_data_and_retries_discovered_private_sops(tmp_path, monkeypatch):
+    pydicom = pytest.importorskip("pydicom")
+    from pydicom.dataset import Dataset
+
+    from pacs.adapters import DimseAdapter
+
+    prof = PacsProfile(
+        name="dimse_test",
+        protocol="dimse",
+        host="127.0.0.1",
+        dimse_port=4242,
+        ae_title="ORTHANC",
+        calling_ae_title="NPC_SCREEN",
+        retrieve_method="c-get",
+    )
+    adapter = DimseAdapter(prof)
+
+    private_sop = "1.3.46.670589.11.0.0.12.1"
+    mr_sop = "1.2.840.10008.5.1.4.1.1.4"
+    raw_sop = "1.2.840.10008.5.1.4.1.1.66"
+    seen_contexts: list[list[tuple[str, list[str]]]] = []
+
+    class _FakeDataset:
+        def __init__(self, label: str):
+            self.label = label
+            self.file_meta = None
+
+        def save_as(self, path, **_kwargs):
+            Path(path).write_bytes(self.label.encode("utf-8"))
+
+    class _FakeAssoc:
+        def __init__(self, ae_contexts, handlers):
+            self.is_established = True
+            self._contexts = ae_contexts
+            self._handlers = handlers
+
+        def send_c_find(self, _ds, _model):
+            for sop in (mr_sop, private_sop):
+                st = SimpleNamespace(Status=0xFF00)
+                ident = Dataset()
+                ident.SOPClassUID = sop
+                yield st, ident
+            yield SimpleNamespace(Status=0x0000), None
+
+        def send_c_get(self, _ds, _model):
+            sop_set = {str(s) for s, _ts in self._contexts}
+            store_cb = dict(self._handlers).get("EVT_C_STORE")
+            assert store_cb is not None
+            # Simulate Orthanc aborting immediately with 0xC000 when private_sop is missing.
+            if private_sop not in sop_set:
+                store_cb(SimpleNamespace(dataset=_FakeDataset("partial_1"), file_meta=None))
+                yield SimpleNamespace(Status=0xFF00, NumberOfFailedSuboperations=0), None
+                yield SimpleNamespace(Status=0xC000, NumberOfFailedSuboperations=1), None
+                return
+            for i in range(3):
+                store_cb(SimpleNamespace(dataset=_FakeDataset(f"ok_{i}"), file_meta=None))
+            yield SimpleNamespace(Status=0x0000, NumberOfFailedSuboperations=0), None
+
+        def release(self):
+            return None
+
+    class _FakeAE:
+        def __init__(self, ae_title=""):
+            self.ae_title = ae_title
+            self.contexts: list[tuple[str, list[str]]] = []
+
+        def add_requested_context(self, sop, ts=None):
+            self.contexts.append((str(sop), [str(t) for t in (ts or [])]))
+
+        def associate(self, _host, _port, ae_title="", ext_neg=None, evt_handlers=None):
+            seen_contexts.append(list(self.contexts))
+            return _FakeAssoc(self.contexts, evt_handlers or [])
+
+    fake_pn = {
+        "AE": _FakeAE,
+        "evt": SimpleNamespace(EVT_C_STORE="EVT_C_STORE"),
+        "StudyRootFind": "1.2.840.10008.5.1.4.1.2.2.1",
+        "StudyRootGet": "1.2.840.10008.5.1.4.1.2.2.3",
+        "StudyRootMove": "1.2.840.10008.5.1.4.1.2.2.2",
+        "build_role": lambda sop, scp_role=True: (str(sop), scp_role),
+    }
+    monkeypatch.setattr(adapter, "_require_pynetdicom", lambda: fake_pn)
+
+    res = adapter.pull_series("1.2.3.study", "1.2.3.series", dest_dir=tmp_path / "out")
+    # Attempt 1 (C-GET default) + IMAGE-level C-FIND discovery + Attempt 2 (C-GET retry)
+    assert len(seen_contexts) == 3
+    attempt1_sops = {s for s, _ in seen_contexts[0]}
+    assert mr_sop in attempt1_sops
+    assert raw_sop in attempt1_sops
+    assert len(seen_contexts[0]) <= 128
+
+    attempt2_sops = {s for s, _ in seen_contexts[2]}
+    assert private_sop in attempt2_sops
+    assert len(seen_contexts[2]) <= 128
+
+    # Partial file from Attempt 1 must be cleaned before Attempt 2 saves 3 files.
+    assert len(res.files) == 3
+    assert [p.read_bytes() for p in res.files] == [b"ok_0", b"ok_1", b"ok_2"]
+
