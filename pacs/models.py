@@ -43,6 +43,7 @@ class StudySummary:
     study_description: str = ""
     modalities: list[str] = field(default_factory=list)
     num_series: int = 0
+    body_part_examined: str = ""
     orthanc_id: Optional[str] = None
 
 
@@ -56,6 +57,7 @@ class SeriesSummary:
     modality: str = ""
     num_instances: int = 0
     is_t2w_fs: bool = False
+    body_part_examined: str = ""
     orthanc_id: Optional[str] = None
 
 

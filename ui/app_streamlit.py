@@ -733,6 +733,10 @@ def _result_card(res) -> str:
     tags = getattr(res, "dicom_tags", None) or {}
     if res.input_kind == "dicom" and tags.get("PatientID"):
         chips.append(("Patient ID", str(tags["PatientID"])))
+    if res.input_kind == "dicom" and tags.get("PatientName"):
+        chips.append(("Patient Name", str(tags["PatientName"])))
+    if tags.get("BodyPartExamined"):
+        chips.append(("Scan position", str(tags["BodyPartExamined"])))
     if tags.get("StudyDate"):
         chips.append(("Study date", _fmt_study_date(str(tags["StudyDate"]))))
     chips.extend([("Device", str(res.device)), ("Time", f"{res.elapsed_s:.1f} s")])
@@ -891,6 +895,7 @@ def _pacs_series_label(s: Any) -> str:
         or "(no description)"
     ).strip()
     mod = str(getattr(s, "modality", "") or "").strip()
+    body_part = str(getattr(s, "body_part_examined", "") or "").strip()
     n_inst = getattr(s, "num_instances", None)
     parts: List[str] = []
     if num:
@@ -898,6 +903,8 @@ def _pacs_series_label(s: Any) -> str:
     parts.append(desc)
     if mod:
         parts.append(mod)
+    if body_part:
+        parts.append(body_part)
     if n_inst is not None:
         count = int(n_inst)
         parts.append(f"{count} {'instance' if count == 1 else 'instances'}")
@@ -1824,9 +1831,20 @@ def _render_pacs_source() -> dict:
             pills.append(f'<span class="npc-pacs-pill err">{html.escape(msg)}</span>')
     st.markdown(f'<div class="npc-pacs-badges">{"".join(pills)}</div>', unsafe_allow_html=True)
 
-    c_pid, c_acc, c_date, c_mod, c_btn = st.columns([2, 2, 2, 1.1, 1.6], vertical_alignment="bottom")
-    with c_pid:
+    r1_pid, r1_pname, r1_pos = st.columns([2, 2.2, 2.2])
+    with r1_pid:
         patient_id = st.text_input("Patient ID", key="pacs_q_pid", placeholder="e.g. NPC_001 or *001*")
+    with r1_pname:
+        patient_name = st.text_input("Patient Name", key="pacs_q_pname", placeholder="e.g. CHAN* or *WONG*")
+    with r1_pos:
+        scan_position = st.text_input(
+            "Scan position",
+            key="pacs_q_pos",
+            placeholder="e.g. NECK, HEAD, NASOPHARYNX",
+            help="Filters DICOM BodyPartExamined (0018,0015), e.g. NECK, HEAD, PAROTID, NASOPHARYNX.",
+        )
+
+    c_acc, c_date, c_mod, c_btn = st.columns([2, 2, 1.2, 1.6], vertical_alignment="bottom")
     with c_acc:
         accession = st.text_input("Accession #", key="pacs_q_acc")
     with c_date:
@@ -1841,9 +1859,11 @@ def _render_pacs_source() -> dict:
             with st.spinner("Searching PACS studies..."):
                 studies = create_pacs_client(profile).find_studies(
                     patient_id=patient_id.strip(),
+                    patient_name=patient_name.strip(),
                     accession_number=accession.strip(),
                     study_date=study_date.strip(),
                     modality=modality.strip(),
+                    body_part_examined=scan_position.strip(),
                     limit=50,
                 )
             st.session_state["pacs_studies"] = {"profile": profile_name, "items": studies}
@@ -1863,7 +1883,9 @@ def _render_pacs_source() -> dict:
             study_rows = [
                 {
                     "Patient ID": s.patient_id,
+                    "Patient Name": s.patient_name,
                     "Study Date": _fmt_study_date(s.study_date),
+                    "Scan Position": getattr(s, "body_part_examined", ""),
                     "Accession #": s.accession_number,
                     "Description": s.study_description,
                     "Modalities": ", ".join(s.modalities) if isinstance(s.modalities, (list, tuple, set)) else str(s.modalities),
@@ -1901,10 +1923,16 @@ def _render_pacs_source() -> dict:
             selected_study_uid = st.selectbox(
                 "Selected study",
                 options=study_uids,
-                format_func=lambda uid: (
-                    f"{study_map[uid].patient_id or '(no ID)'} · "
-                    f"{_fmt_study_date(study_map[uid].study_date) or '(no date)'} · "
-                    f"{study_map[uid].study_description or '(no description)'}"
+                format_func=lambda uid: " · ".join(
+                    part
+                    for part in (
+                        study_map[uid].patient_id or "(no ID)",
+                        study_map[uid].patient_name,
+                        _fmt_study_date(study_map[uid].study_date) or "(no date)",
+                        getattr(study_map[uid], "body_part_examined", ""),
+                        study_map[uid].study_description,
+                    )
+                    if part
                 ),
                 key=sel_key,
             )

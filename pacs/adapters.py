@@ -350,6 +350,7 @@ class PacsAdapter(ABC):
         accession_number: str = "",
         study_date: str = "",
         modality: str = "MR",
+        body_part_examined: str = "",
         limit: int = 50,
     ) -> list[StudySummary]:
         """Query matching studies."""
@@ -482,12 +483,13 @@ class DicomWebAdapter(PacsAdapter):
         accession_number: str = "",
         study_date: str = "",
         modality: str = "MR",
+        body_part_examined: str = "",
         limit: int = 50,
     ) -> list[StudySummary]:
         if not self._prefer_orthanc_rest:
             params: dict[str, Any] = {
                 "limit": int(limit),
-                "includefield": "00080020,00080050,00080061,00081030,00100010,00100020,0020000D,00201206",
+                "includefield": "00080020,00080050,00080061,00081030,00100010,00100020,00180015,0020000D,00201206",
             }
             if patient_id:
                 params["PatientID"] = patient_id
@@ -499,6 +501,8 @@ class DicomWebAdapter(PacsAdapter):
                 params["StudyDate"] = study_date
             if modality:
                 params["ModalitiesInStudy"] = modality
+            if body_part_examined:
+                params["BodyPartExamined"] = body_part_examined
 
             resp = self._request(
                 "GET",
@@ -526,6 +530,7 @@ class DicomWebAdapter(PacsAdapter):
                             study_description=_dicom_json_str(item, "00081030"),
                             modalities=_dicom_json_list(item, "00080061"),
                             num_series=_dicom_json_int(item, "00201206", 0),
+                            body_part_examined=_dicom_json_str(item, "00180015"),
                         )
                     )
                 _logger.info("QIDO-RS find_studies returned %d study(ies)", len(out))
@@ -544,6 +549,8 @@ class DicomWebAdapter(PacsAdapter):
             query["StudyDate"] = study_date
         if modality:
             query["ModalitiesInStudy"] = modality
+        if body_part_examined:
+            query["BodyPartExamined"] = body_part_examined
 
         resp = self._request(
             "POST",
@@ -572,6 +579,7 @@ class DicomWebAdapter(PacsAdapter):
                     study_description=str(main.get("StudyDescription") or "").strip(),
                     modalities=mods,
                     num_series=len(series_list) if isinstance(series_list, list) else 0,
+                    body_part_examined=str(main.get("BodyPartExamined") or "").strip(),
                     orthanc_id=st.get("ID"),
                 )
             )
@@ -586,7 +594,7 @@ class DicomWebAdapter(PacsAdapter):
             resp = self._request(
                 "GET",
                 f"{self.dicomweb_url}/studies/{quote(study_instance_uid, safe='')}/series",
-                params={"includefield": "00080060,0008103E,00181030,0020000E,00200011,00201209"},
+                params={"includefield": "00080060,0008103E,00180015,00181030,0020000E,00200011,00201209"},
                 headers={"Accept": "application/dicom+json"},
             )
             if resp.status_code == 204 or (resp.status_code == 200 and not resp.content.strip()):
@@ -611,6 +619,7 @@ class DicomWebAdapter(PacsAdapter):
                             modality=_dicom_json_str(item, "00080060"),
                             num_instances=_dicom_json_int(item, "00201209", 0),
                             is_t2w_fs=_is_t2w_fs_series(desc, proto),
+                            body_part_examined=_dicom_json_str(item, "00180015"),
                         )
                     )
                 return out
@@ -646,6 +655,7 @@ class DicomWebAdapter(PacsAdapter):
                     modality=str(main.get("Modality") or "").strip(),
                     num_instances=len(instances) if isinstance(instances, list) else 0,
                     is_t2w_fs=_is_t2w_fs_series(desc, proto),
+                    body_part_examined=str(main.get("BodyPartExamined") or "").strip(),
                     orthanc_id=sr.get("ID"),
                 )
             )
@@ -917,21 +927,47 @@ class DimseAdapter(PacsAdapter):
         accession_number: str = "",
         study_date: str = "",
         modality: str = "MR",
+        body_part_examined: str = "",
         limit: int = 50,
     ) -> list[StudySummary]:
+        import warnings
+
         pn = self._require_pynetdicom()
         from pydicom.dataset import Dataset
 
+        # BodyPartExamined (0018,0015) is a DICOM SERIES-level attribute: when filtering by
+        # scan position, run a SERIES-level C-FIND and group distinct studies so PACS servers
+        # like Orthanc return matches rapidly even when BodyPartExamined is not on STUDY level.
+        use_series_level = bool(body_part_examined.strip())
         ds = Dataset()
-        ds.QueryRetrieveLevel = "STUDY"
-        ds.PatientID = patient_id or ""
-        ds.PatientName = patient_name or ""
-        if accession_number:
-            ds.AccessionNumber = accession_number
-        ds.StudyDate = study_date or ""
-        if modality:
-            ds.ModalitiesInStudy = modality
-        ds.StudyInstanceUID = ""
+        if use_series_level:
+            bp_query = body_part_examined.strip()
+            if "*" not in bp_query and "?" not in bp_query:
+                bp_query = f"*{bp_query.upper()}*"
+            ds.QueryRetrieveLevel = "SERIES"
+            ds.StudyInstanceUID = ""
+            ds.SeriesInstanceUID = ""
+            ds.PatientID = patient_id or ""
+            ds.PatientName = patient_name or ""
+            if accession_number:
+                ds.AccessionNumber = accession_number
+            ds.StudyDate = study_date or ""
+            if modality:
+                ds.Modality = modality
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                ds.BodyPartExamined = bp_query
+        else:
+            ds.QueryRetrieveLevel = "STUDY"
+            ds.PatientID = patient_id or ""
+            ds.PatientName = patient_name or ""
+            if accession_number:
+                ds.AccessionNumber = accession_number
+            ds.StudyDate = study_date or ""
+            if modality:
+                ds.ModalitiesInStudy = modality
+            ds.BodyPartExamined = ""
+            ds.StudyInstanceUID = ""
 
         ae = pn["AE"](ae_title=self.profile.calling_ae_title)
         ae.acse_timeout = self.profile.timeout_s
@@ -946,6 +982,7 @@ class DimseAdapter(PacsAdapter):
             )
 
         out: list[StudySummary] = []
+        by_uid: dict[str, StudySummary] = {}
         stopped_early = False
         try:
             for status, ident in assoc.send_c_find(ds, pn["StudyRootFind"]):
@@ -956,6 +993,35 @@ class DimseAdapter(PacsAdapter):
                     uid = str(getattr(ident, "StudyInstanceUID", "") or "").strip()
                     if not uid:
                         continue
+                    bp_val = str(getattr(ident, "BodyPartExamined", "") or "").strip()
+                    if use_series_level:
+                        mod_one = str(getattr(ident, "Modality", "") or "").strip()
+                        existing = by_uid.get(uid)
+                        if existing is not None:
+                            existing.num_series += 1
+                            if mod_one and mod_one not in existing.modalities:
+                                existing.modalities.append(mod_one)
+                            if bp_val and not existing.body_part_examined:
+                                existing.body_part_examined = bp_val
+                            continue
+                        st_item = StudySummary(
+                            study_instance_uid=uid,
+                            patient_id=str(getattr(ident, "PatientID", "") or "").strip(),
+                            patient_name=str(getattr(ident, "PatientName", "") or "").strip(),
+                            accession_number=str(getattr(ident, "AccessionNumber", "") or "").strip(),
+                            study_date=str(getattr(ident, "StudyDate", "") or "").strip(),
+                            study_description=str(getattr(ident, "StudyDescription", "") or "").strip(),
+                            modalities=[mod_one] if mod_one else [],
+                            num_series=1,
+                            body_part_examined=bp_val,
+                        )
+                        by_uid[uid] = st_item
+                        out.append(st_item)
+                        if len(out) >= limit:
+                            stopped_early = True
+                            break
+                        continue
+
                     mods_val = getattr(ident, "ModalitiesInStudy", "")
                     if isinstance(mods_val, (list, tuple)):
                         mods = [str(m).strip() for m in mods_val if str(m).strip()]
@@ -975,6 +1041,7 @@ class DimseAdapter(PacsAdapter):
                             study_description=str(getattr(ident, "StudyDescription", "") or "").strip(),
                             modalities=mods,
                             num_series=n_series,
+                            body_part_examined=bp_val,
                         )
                     )
                     if len(out) >= limit:
@@ -999,6 +1066,7 @@ class DimseAdapter(PacsAdapter):
         ds.SeriesDescription = ""
         ds.ProtocolName = ""
         ds.Modality = ""
+        ds.BodyPartExamined = ""
         ds.NumberOfSeriesRelatedInstances = ""
 
         ae = pn["AE"](ae_title=self.profile.calling_ae_title)
@@ -1039,6 +1107,7 @@ class DimseAdapter(PacsAdapter):
                             modality=str(getattr(ident, "Modality", "") or "").strip(),
                             num_instances=n_inst,
                             is_t2w_fs=_is_t2w_fs_series(desc, proto),
+                            body_part_examined=str(getattr(ident, "BodyPartExamined", "") or "").strip(),
                         )
                     )
         finally:
@@ -1312,6 +1381,7 @@ class HybridOrthancAdapter(PacsAdapter):
         accession_number: str = "",
         study_date: str = "",
         modality: str = "MR",
+        body_part_examined: str = "",
         limit: int = 50,
     ) -> list[StudySummary]:
         return self._with_fallback(
@@ -1321,6 +1391,7 @@ class HybridOrthancAdapter(PacsAdapter):
                 accession_number=accession_number,
                 study_date=study_date,
                 modality=modality,
+                body_part_examined=body_part_examined,
                 limit=limit,
             )
         )
@@ -1363,6 +1434,7 @@ _MOCK_CATALOG: list[dict[str, Any]] = [
             study_description="MRI NASOPHARYNX WITH CONTRAST",
             modalities=["MR"],
             num_series=2,
+            body_part_examined="NASOPHARYNX",
             orthanc_id="mock-study-1001",
         ),
         "series": [
@@ -1375,6 +1447,7 @@ _MOCK_CATALOG: list[dict[str, Any]] = [
                 modality="MR",
                 num_instances=4,
                 is_t2w_fs=True,
+                body_part_examined="NASOPHARYNX",
                 orthanc_id="mock-series-1001-1",
             ),
             SeriesSummary(
@@ -1386,6 +1459,7 @@ _MOCK_CATALOG: list[dict[str, Any]] = [
                 modality="MR",
                 num_instances=4,
                 is_t2w_fs=False,
+                body_part_examined="NASOPHARYNX",
                 orthanc_id="mock-series-1001-2",
             ),
         ],
@@ -1400,6 +1474,7 @@ _MOCK_CATALOG: list[dict[str, Any]] = [
             study_description="MRI SKULL BASE NPC PROTOCOL",
             modalities=["MR"],
             num_series=2,
+            body_part_examined="HEAD AND NECK",
             orthanc_id="mock-study-1002",
         ),
         "series": [
@@ -1412,6 +1487,7 @@ _MOCK_CATALOG: list[dict[str, Any]] = [
                 modality="MR",
                 num_instances=4,
                 is_t2w_fs=True,
+                body_part_examined="HEAD AND NECK",
                 orthanc_id="mock-series-1002-1",
             ),
             SeriesSummary(
@@ -1423,6 +1499,7 @@ _MOCK_CATALOG: list[dict[str, Any]] = [
                 modality="MR",
                 num_instances=4,
                 is_t2w_fs=False,
+                body_part_examined="HEAD AND NECK",
                 orthanc_id="mock-series-1002-2",
             ),
         ],
@@ -1468,6 +1545,8 @@ def _write_synthetic_dicom(
     ds.ProtocolName = series.protocol_name
     ds.SeriesNumber = int(series.series_number or 1)
     ds.Modality = series.modality or "MR"
+    if series.body_part_examined or study.body_part_examined:
+        ds.BodyPartExamined = series.body_part_examined or study.body_part_examined
     ds.InstanceNumber = slice_idx
 
     rows, cols = 16, 16
@@ -1516,20 +1595,26 @@ class MockPacsAdapter(PacsAdapter):
         accession_number: str = "",
         study_date: str = "",
         modality: str = "MR",
+        body_part_examined: str = "",
         limit: int = 50,
     ) -> list[StudySummary]:
         matches: list[StudySummary] = []
+        bp_needle = body_part_examined.strip().strip("*").lower()
+        pid_needle = patient_id.strip().strip("*").lower()
+        pname_needle = patient_name.strip().strip("*").lower()
         for entry in _MOCK_CATALOG:
             st: StudySummary = entry["study"]
-            if patient_id and patient_id.lower() not in st.patient_id.lower():
+            if pid_needle and pid_needle not in st.patient_id.lower():
                 continue
-            if patient_name and patient_name.lower() not in st.patient_name.lower():
+            if pname_needle and pname_needle not in st.patient_name.lower():
                 continue
             if accession_number and accession_number.lower() not in st.accession_number.lower():
                 continue
             if study_date and study_date != st.study_date:
                 continue
             if modality and modality.upper() not in [m.upper() for m in st.modalities]:
+                continue
+            if bp_needle and bp_needle not in st.body_part_examined.lower():
                 continue
             matches.append(st)
             if len(matches) >= limit:
@@ -1556,6 +1641,7 @@ class MockPacsAdapter(PacsAdapter):
                             modality=sr.modality,
                             num_instances=sr.num_instances,
                             is_t2w_fs=_is_t2w_fs_series(sr.series_description, sr.protocol_name),
+                            body_part_examined=sr.body_part_examined,
                             orthanc_id=sr.orthanc_id,
                         )
                     )

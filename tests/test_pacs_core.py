@@ -1075,3 +1075,27 @@ class TestPacsCli:
         assert len(payload["exported_files"]) >= 2
         assert payload["push"]["ok"] is True
         assert payload["push"]["pushed_count"] == len(payload["exported_files"])
+
+    def test_pacs_search_scan_position_and_patient_name(self):
+        from click.testing import CliRunner
+        import cli_inference
+
+        runner = CliRunner()
+        res_bp = runner.invoke(
+            cli_inference.cli,
+            ["pacs", "search", "--profile", "mock", "--scan-position", "NASOPHARYNX", "--json"],
+        )
+        assert res_bp.exit_code == 0, res_bp.output
+        items = json.loads(res_bp.output)
+        assert len(items) == 1
+        assert items[0]["body_part_examined"] == "NASOPHARYNX"
+        assert items[0]["patient_name"] == "DEMO^NPC_CASE_ONE"
+
+        res_name = runner.invoke(
+            cli_inference.cli,
+            ["pacs", "search", "--profile", "mock", "--patient-name", "CASE_TWO", "--json"],
+        )
+        assert res_name.exit_code == 0, res_name.output
+        items2 = json.loads(res_name.output)
+        assert len(items2) == 1
+        assert items2[0]["body_part_examined"] == "HEAD AND NECK"

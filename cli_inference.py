@@ -1424,6 +1424,7 @@ def pacs_echo(profile_name: Optional[str], config_path: Optional[Path], as_json:
 @click.option("--accession", "accession_number", default="", help="AccessionNumber filter.")
 @click.option("--study-date", default="", help="StudyDate filter (YYYYMMDD or range).")
 @click.option("--modality", default="MR", help="Modality filter (default: MR).")
+@click.option("--scan-position", "--body-part", "body_part_examined", default="", help="Scan position / BodyPartExamined filter (e.g. NECK, HEAD, NASOPHARYNX).")
 @click.option("--study-uid", default="", help="When given, list series inside this StudyInstanceUID.")
 @click.option("--limit", default=50, show_default=True, type=int, help="Maximum studies to return.")
 @click.option("--json", "as_json", is_flag=True, help="Output results as JSON.")
@@ -1435,6 +1436,7 @@ def pacs_search(
     accession_number: str,
     study_date: str,
     modality: str,
+    body_part_examined: str,
     study_uid: str,
     limit: int,
     as_json: bool,
@@ -1454,9 +1456,10 @@ def pacs_search(
             else:
                 for s in series:
                     t2_tag = "[T2w-fs]" if s.is_t2w_fs else "[      ]"
+                    bp_txt = f" | pos={s.body_part_examined}" if s.body_part_examined else ""
                     click.echo(
                         f"{t2_tag} #{s.series_number or '?':>3} | {s.modality or '?':<4} | "
-                        f"n={s.num_instances:>4} | {s.series_description or '(no description)'} | "
+                        f"n={s.num_instances:>4}{bp_txt} | {s.series_description or '(no description)'} | "
                         f"uid={s.series_instance_uid}"
                     )
             return
@@ -1467,6 +1470,7 @@ def pacs_search(
             accession_number=accession_number,
             study_date=study_date,
             modality=modality,
+            body_part_examined=body_part_examined,
             limit=limit,
         )
     except PacsError as exc:
@@ -1479,10 +1483,13 @@ def pacs_search(
     else:
         for st in studies:
             mods = ",".join(st.modalities) if st.modalities else "?"
+            pos = st.body_part_examined or "-"
+            pname = st.patient_name or "-"
             click.echo(
-                f"{st.study_date or '????????'} | {mods:<6} | series={st.num_series:>2} | "
-                f"acc={st.accession_number or '-':<12} | {st.study_description or '(no description)'} | "
-                f"uid={st.study_instance_uid}"
+                f"{st.study_date or '????????'} | {mods:<6} | pos={pos:<14} | "
+                f"pid={st.patient_id or '-':<12} | name={pname:<18} | "
+                f"series={st.num_series:>2} | acc={st.accession_number or '-':<12} | "
+                f"{st.study_description or '(no description)'} | uid={st.study_instance_uid}"
             )
 
 

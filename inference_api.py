@@ -523,6 +523,7 @@ def _dicom_tags(path: Path) -> Dict[str, str]:
         "description": get("0008|103e"),
         "protocol": get("0018|1030"),
         "modality": get("0008|0060"),
+        "BodyPartExamined": get("0018|0015"),
         "series_number": get("0020|0011"),
         "PatientName": get("0010|0010"),
         "PatientID": get("0010|0020"),
