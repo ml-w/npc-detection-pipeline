@@ -1826,7 +1826,7 @@ def _render_pacs_source() -> dict:
 
     c_pid, c_acc, c_date, c_mod, c_btn = st.columns([2, 2, 2, 1.1, 1.6], vertical_alignment="bottom")
     with c_pid:
-        patient_id = st.text_input("Patient ID", key="pacs_q_pid", placeholder="e.g. NPC_001")
+        patient_id = st.text_input("Patient ID", key="pacs_q_pid", placeholder="e.g. NPC_001 or *001*")
     with c_acc:
         accession = st.text_input("Accession #", key="pacs_q_acc")
     with c_date:
@@ -1843,7 +1843,7 @@ def _render_pacs_source() -> dict:
                     patient_id=patient_id.strip(),
                     accession_number=accession.strip(),
                     study_date=study_date.strip(),
-                    modality=modality.strip() or "MR",
+                    modality=modality.strip(),
                     limit=50,
                 )
             st.session_state["pacs_studies"] = {"profile": profile_name, "items": studies}

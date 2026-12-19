@@ -926,9 +926,9 @@ class DimseAdapter(PacsAdapter):
         ds.QueryRetrieveLevel = "STUDY"
         ds.PatientID = patient_id or ""
         ds.PatientName = patient_name or ""
-        ds.AccessionNumber = accession_number or ""
+        if accession_number:
+            ds.AccessionNumber = accession_number
         ds.StudyDate = study_date or ""
-        ds.StudyDescription = ""
         if modality:
             ds.ModalitiesInStudy = modality
         ds.StudyInstanceUID = ""
@@ -1064,7 +1064,10 @@ class DimseAdapter(PacsAdapter):
             ds.file_meta = event.file_meta
             counter[0] += 1
             out_file = pull_dir / f"im_{counter[0]:05d}.dcm"
-            ds.save_as(str(out_file), write_like_original=False)
+            try:
+                ds.save_as(str(out_file), enforce_file_format=True)
+            except TypeError:
+                ds.save_as(str(out_file), write_like_original=False)
             files.append(out_file)
             return 0x0000
 
@@ -1101,13 +1104,36 @@ class DimseAdapter(PacsAdapter):
                 finally:
                     scp.shutdown()
             else:
+                from pynetdicom import build_role
+                from pynetdicom.sop_class import (
+                    CTImageStorage,
+                    EncapsulatedPDFStorage,
+                    EnhancedMRImageStorage,
+                    LegacyConvertedEnhancedMRImageStorage,
+                    MRImageStorage,
+                    SecondaryCaptureImageStorage,
+                    SegmentationStorage,
+                )
+
                 ae.add_requested_context(pn["StudyRootGet"])
-                for ctx in pn["StoragePresentationContexts"]:
-                    ae.add_requested_context(ctx.abstract_syntax)
+                cget_sops = [
+                    MRImageStorage,
+                    EnhancedMRImageStorage,
+                    LegacyConvertedEnhancedMRImageStorage,
+                    CTImageStorage,
+                    SecondaryCaptureImageStorage,
+                    SegmentationStorage,
+                    EncapsulatedPDFStorage,
+                ]
+                ext_neg = []
+                for sop in cget_sops:
+                    ae.add_requested_context(sop)
+                    ext_neg.append(build_role(sop, scp_role=True))
                 assoc = ae.associate(
                     self.profile.host,
                     self.profile.dimse_port,
                     ae_title=self.profile.ae_title,
+                    ext_neg=ext_neg,
                     evt_handlers=handlers,
                 )
                 if not assoc.is_established:
