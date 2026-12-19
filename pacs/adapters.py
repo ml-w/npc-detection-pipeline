@@ -1104,6 +1104,18 @@ class DimseAdapter(PacsAdapter):
                 finally:
                     scp.shutdown()
             else:
+                from pydicom.uid import (
+                    DeflatedExplicitVRLittleEndian,
+                    ExplicitVRBigEndian,
+                    ExplicitVRLittleEndian,
+                    ImplicitVRLittleEndian,
+                    JPEGBaseline8Bit,
+                    JPEGLSLossless,
+                    JPEGLosslessSV1,
+                    JPEG2000,
+                    JPEG2000Lossless,
+                    RLELossless,
+                )
                 from pynetdicom import build_role
                 from pynetdicom.sop_class import (
                     CTImageStorage,
@@ -1116,6 +1128,18 @@ class DimseAdapter(PacsAdapter):
                 )
 
                 ae.add_requested_context(pn["StudyRootGet"])
+                ts_list = [
+                    ExplicitVRLittleEndian,
+                    ImplicitVRLittleEndian,
+                    ExplicitVRBigEndian,
+                    DeflatedExplicitVRLittleEndian,
+                    JPEGLosslessSV1,
+                    JPEG2000Lossless,
+                    JPEG2000,
+                    JPEGLSLossless,
+                    JPEGBaseline8Bit,
+                    RLELossless,
+                ]
                 cget_sops = [
                     MRImageStorage,
                     EnhancedMRImageStorage,
@@ -1127,7 +1151,8 @@ class DimseAdapter(PacsAdapter):
                 ]
                 ext_neg = []
                 for sop in cget_sops:
-                    ae.add_requested_context(sop)
+                    for ts in ts_list:
+                        ae.add_requested_context(sop, [ts])
                     ext_neg.append(build_role(sop, scp_role=True))
                 assoc = ae.associate(
                     self.profile.host,
@@ -1138,12 +1163,22 @@ class DimseAdapter(PacsAdapter):
                 )
                 if not assoc.is_established:
                     raise PacsConnectionError("DIMSE C-GET association failed")
+                failed_subops = 0
                 try:
                     for status, _ident in assoc.send_c_get(ds_req, pn["StudyRootGet"]):
                         if status is None:
                             raise PacsConnectionError("DIMSE C-GET timed out")
+                        failed_subops = max(
+                            failed_subops,
+                            int(getattr(status, "NumberOfFailedSuboperations", 0) or 0),
+                        )
                 finally:
                     assoc.release()
+                if failed_subops > 0 and len(files) <= 1:
+                    raise PacsError(
+                        f"DIMSE C-GET failed on peer ({failed_subops} failed sub-operation(s), "
+                        f"{len(files)} file(s) received) for series {series_instance_uid}"
+                    )
 
             if not files:
                 raise PacsError(f"DIMSE retrieve returned 0 instances for series {series_instance_uid}")
