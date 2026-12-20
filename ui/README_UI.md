@@ -121,8 +121,9 @@ Python API: `run_inference(paths)` scores one case and raises `InputError` on tw
 The **Advanced** expander in the Streamlit app holds:
 * **Run tumour segmentation (localisation)** (default on) — independent of intensity normalisation; unticking skips
   localisation and uses a centre-cropped volume instead of a tumour-centred crop (no segmentation outline or export).
-* **Run dual-crop inference** (default off) — enables half-patch dual-view encoding (`rai_dual_crop_inference`, roughly
-  2x discriminator runtime) for finer self-attention maps on inference modes `(2, 3, -1)`.
+* **Enhanced attention — D1 (±16 px Exact-RF)** (default off) — replaces legacy Concat dual-crop (`rai_dual_crop_inference`):
+  locks the malignancy probability to the validated unshifted `(0,0)` pass (zero score drift) while fusing two
+  independent `±16 px` replicate-padded Exact-RF passes to close the 64 px midline gap (~3x discriminator runtime, zero extra VRAM).
 
 ## Caching & Performance
 

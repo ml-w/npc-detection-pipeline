@@ -749,7 +749,7 @@ def _result_card(res) -> str:
     if 0.40 <= res.score < 0.60:
         badges.append('<span class="npc-badge borderline">Borderline (40–60%)</span>')
     if getattr(res, "dual_crop", False):
-        badges.append('<span class="npc-badge dual">Dual-crop</span>')
+        badges.append('<span class="npc-badge dual" title="Approach 1a: locked (0,0) score + 2-pass ±16 px replicate-padded Exact-RF attention">D1 ±16 px RF</span>')
 
     return (
         '<div class="npc-card"><div class="npc-card-head"><div>'
@@ -2156,10 +2156,13 @@ def main() -> None:
                              "of a tumour-centred crop (no segmentation export or outline).",
                     )
                     dual_crop = st.checkbox(
-                        "Run dual-crop inference",
+                        "Enhanced attention — D1 (±16 px Exact-RF)",
                         value=False,
-                        help="Runs two shifted half-patch passes (roughly 2x discriminator time) for finer "
-                             "self-attention maps.",
+                        help=(
+                            "Replaces legacy dual-crop: locks malignancy score to the validated unshifted (0,0) "
+                            "pass (zero score drift) while fusing two independent ±16 px replicate-padded "
+                            "Exact-RF passes to close the 64 px midline gap (~3x discriminator time, zero extra VRAM)."
+                        ),
                     )
             with opt_r:
                 run = st.button(

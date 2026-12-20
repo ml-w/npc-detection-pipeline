@@ -593,7 +593,7 @@ def localize_cmd(
               default=None, type=str,
               help="Comma-separated case IDs, or path to a .txt/.ini file.")
 @click.option('--dual-crop/--no-dual-crop', default=False, show_default=True,
-              help="Inference-time half-patch dual-view path.")
+              help="D1 Approach 1a: locked (0,0) score + 2-pass ±16 px replicate-padded Exact-RF attention.")
 def discriminate_cmd(
     input_dir: Path,
     probmap_dir: Path,
@@ -668,7 +668,7 @@ def discriminate_cmd(
 @click.option('--debug', is_flag=True,
               help="Limit processing to the first three cases (quick sanity check).")
 @click.option('--dual-crop/--no-dual-crop', default=False, show_default=True,
-              help="Inference-time half-patch dual-view path.")
+              help="D1 Approach 1a: locked (0,0) score + 2-pass ±16 px replicate-padded Exact-RF attention.")
 def pipeline(
     input_dir: Path,
     output_dir: Path,
@@ -1022,7 +1022,7 @@ def _write_results_csv(rows: List[Dict[str, Any]], path: Path) -> None:
               help="Created if missing. Existing per-case outputs and results.csv are overwritten.")
 @click.option('--skip-normalization', is_flag=True, help="NIfTI only: inputs are already Nyul-normalised. DICOM is always converted and normalised.")
 @click.option('--skip-localization', is_flag=True, help="Skip tumour segmentation; centre-crop instead (no mask, no contour).")
-@click.option('--dual-crop/--no-dual-crop', default=False, show_default=True, help="Inference-time half-patch dual-view path.")
+@click.option('--dual-crop/--no-dual-crop', default=False, show_default=True, help="D1 Approach 1a: locked (0,0) score + 2-pass ±16 px replicate-padded Exact-RF attention.")
 @click.option('--device', type=click.Choice(['auto', 'cpu', 'cuda', 'mps']), default='auto', show_default=True)
 @click.option('--all-series', is_flag=True, help="Score every T2w-fs series of each DICOM input as its own case.")
 @click.option('--series-uid', type=str, help="Score only this SeriesInstanceUID in each DICOM input.")
@@ -1502,7 +1502,7 @@ def pacs_search(
 @click.option("--screen", is_flag=True, help="Run NPC screening on the pulled series.")
 @click.option("--checkpoint", type=click.Path(path_type=Path), default=None, help="rAIdiologist checkpoint path.")
 @click.option("--models-dir", type=click.Path(path_type=Path), default=None, help="Directory with Normalization-T2w-fs & segmentation checkpoints.")
-@click.option("--dual-crop", is_flag=True, help="Enable dual-crop inference mode.")
+@click.option("--dual-crop", is_flag=True, help="Enable D1 Approach 1a enhanced attention (locked (0,0) score + 2-pass ±16 px Exact-RF).")
 @click.option("--export-dcm", type=click.Path(path_type=Path), default=None, help="Export DICOM Secondary Capture / SEG / PDF into DIR.")
 @click.option("--push", is_flag=True, help="Push exported DICOM results back to PACS (requires profile allow_push=True).")
 @click.option("--push-pdf", is_flag=True, help="Include Encapsulated PDF report in DICOM export/push.")

@@ -1238,7 +1238,8 @@ def run_inference(
             converted and normalised regardless of this flag.
         localize: run tumour localisation (segmentation) for a tumour-centred crop.  Independent of
             ``normalize``; when ``False`` (or no localisation weights), the volume is centre-cropped.
-        rai_dual_crop_inference: enables the inference-time half-patch dual-view path.
+        rai_dual_crop_inference: enables D1 Approach 1a (locked unshifted (0,0) malignancy score +
+            2-pass ±16 px replicate-padded Exact-RF attention heatmap, replacing legacy Concat dual-crop).
         with_attention: also return the self-attention volume (slower, more memory).
         device: ``auto`` | ``cpu`` | ``cuda`` | ``mps``.
         series_uid: DICOM only.  UID of the series to score (from :func:`list_dicom_series`).  Required when the

@@ -134,7 +134,7 @@ npc_batch_output/          # Default output for 'batch' command
 | `--resume` | Inspect `results.csv` and output folder to skip completed cases. |
 | `--skip-normalization` | NIfTI only: inputs are already Nyul-normalised (DICOM is always converted and normalised). |
 | `--skip-localization` | Skip tumour segmentation; centre-crop instead (no mask, no contour). |
-| `--dual-crop / --no-dual-crop` | Inference-time half-patch dual-view path (default: `--no-dual-crop`). |
+| `--dual-crop / --no-dual-crop` | Enhanced D1 Approach 1a attention: locked unshifted `(0,0)` score + 2-pass `±16 px` replicate-padded Exact-RF heatmap (replaces legacy Concat dual-crop; default: `--no-dual-crop`). |
 | `--device` | Inference device: `auto`, `cpu`, `cuda`, or `mps` (default: `auto`). |
 | `--all-series` | Score every T2w-fs series of each DICOM input as its own case. |
 | `--series-uid` | Score only this `SeriesInstanceUID` in each DICOM input (mutually exclusive with `--all-series`). |

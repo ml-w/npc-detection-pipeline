@@ -443,14 +443,26 @@ class rAIdiologistInferencer(BinaryClassificationInferencer):
                 input_tensor = self._unpack_minibatch(subject, self.unpack_key_inference)
                 input_tensor = self._match_type_with_network(input_tensor)
 
-                # Handle list/tuple inputs
-                if isinstance(input_tensor, (list, tuple)):
-                    out = self.net(*input_tensor)
-                else:
-                    # Add batch dimension if needed
-                    if input_tensor.dim() == 3:  # Add batch dimension if it's a single image
-                        input_tensor = input_tensor.unsqueeze(0)
-                    out = self.net(input_tensor)
+                # When dual-crop is requested, run Approach 1a (D1):
+                # score strictly on the validated unshifted (0,0) pass (zero score drift & zero Concat OOD VRAM),
+                # then reconstruct the +-16 px replicate-padded Exact-RF heatmap in _save_playback().
+                dual_active = self._dual_view_active()
+                prev_dual = getattr(self.net, 'rai_dual_crop_inference', False)
+                prev_rec = getattr(self.net, 'RECORD_ON', False)
+                if dual_active:
+                    self.net.rai_dual_crop_inference = False
+                    self.net.RECORD_ON = False
+                try:
+                    if isinstance(input_tensor, (list, tuple)):
+                        out = self.net(*input_tensor)
+                    else:
+                        if input_tensor.dim() == 3:
+                            input_tensor = input_tensor.unsqueeze(0)
+                        out = self.net(input_tensor)
+                finally:
+                    if dual_active:
+                        self.net.rai_dual_crop_inference = prev_dual
+                        self.net.RECORD_ON = prev_rec
 
                 # Process network output
                 out = self._prepare_network_output(out)
@@ -530,7 +542,8 @@ class rAIdiologistInferencer(BinaryClassificationInferencer):
     def _save_playback(self, subject):
         """Save playback for a single subject"""
         uid = subject.get('uid', 'unknown')
-        if not hasattr(self, 'playbacks') or len(self.playbacks) == 0:
+        dual_active = self._dual_view_active()
+        if not dual_active and (not hasattr(self, 'playbacks') or len(self.playbacks) == 0):
             self._logger.warning(f"No playback available for {uid}")
             return
         input_tensor = subject['input'][tio.DATA]
@@ -538,28 +551,58 @@ class rAIdiologistInferencer(BinaryClassificationInferencer):
         out_path = Path(self.output_dir) / 'SelfAttention'
         out_path.mkdir(exist_ok=True, parents=True)
 
-        # Get the last playback
-        playback = self.playbacks[-1]
+        if dual_active:
+            # Approach 1a (D1): two independent single-view +-16 px replicate-padded Exact-RF passes
+            in_5d = input_tensor.unsqueeze(0) if input_tensor.dim() == 4 else input_tensor
+            in_5d = self._match_type_with_network(in_5d)
+            shifts = ((-16, -16), (16, 16))
+            playbacks_and_shifts = []
+            prev_dual = getattr(self.net, 'rai_dual_crop_inference', False)
+            prev_rec = getattr(self.net, 'RECORD_ON', False)
+            try:
+                self.net.rai_dual_crop_inference = False
+                for dy, dx in shifts:
+                    shifted = TransformerEncoderLayerWithAttn.shift_inplane_replicate(in_5d, dy, dx)
+                    self.net.RECORD_ON = True
+                    self.net.clean_playback()
+                    with torch.no_grad():
+                        _ = self.net(shifted)
+                    pb = self.net.get_playback()
+                    if not pb:
+                        self._logger.warning(f"No playback recorded for {uid} during D1 shift ({dy}, {dx})")
+                        return
+                    playbacks_and_shifts.append((pb[-1], (dy, dx)))
+                    self.net.clean_playback()
+            finally:
+                self.net.rai_dual_crop_inference = prev_dual
+                self.net.RECORD_ON = prev_rec
 
-        # Convert self-attention
-        grid_size = {
-            'h': self.net._grid_size[0],
-            'w': self.net._grid_size[1],
-            's': input_tensor.shape[-1] - 1,
-            'views': 2 if self._dual_view_active() else 1,
-        }
-        if grid_size['views'] == 2:
-            h, w = grid_size['h'], grid_size['w']
+            grid_size = {
+                'h': self.net._grid_size[0],
+                'w': self.net._grid_size[1],
+                's': input_tensor.shape[-1] - 1,
+                'views': 1,
+            }
             self._logger.info(
-                f"Dual-crop SA reconstruction: views=2, coarse canvas per slice {(2 * h + 1)}x{(2 * w + 1)} "
-                f"before trilinear upsample to {input_tensor.shape[-3]}x{input_tensor.shape[-2]}"
+                f"D1 Approach 1a SA reconstruction for {uid}: 2-pass +-16 px replicate-padded Exact-RF "
+                f"(locked unshifted score) -> {input_tensor.shape[-3]}x{input_tensor.shape[-2]}"
+            )
+            pb_pred, pb_conf = TransformerEncoderLayerWithAttn.sa_from_shifted_playbacks(
+                playbacks_and_shifts, in_5d, grid_size, cnn_stride=32
             )
         else:
-            self._logger.warning(
-                "Dual-crop inactive for playback (flag off or mode not in 2|3|-1); using single 8x8 grid + trilinear."
+            # Get the last playback
+            playback = self.playbacks[-1]
+            grid_size = {
+                'h': self.net._grid_size[0],
+                'w': self.net._grid_size[1],
+                's': input_tensor.shape[-1] - 1,
+                'views': 1,
+            }
+            self._logger.info(
+                "Single-view SA reconstruction (dual-crop flag off or mode not in 2|3|-1); using 8x8 grid + trilinear."
             )
-
-        pb_pred, pb_conf = TransformerEncoderLayerWithAttn.sa_from_playback(playback, input_tensor, grid_size)
+            pb_pred, pb_conf = TransformerEncoderLayerWithAttn.sa_from_playback(playback, input_tensor, grid_size)
 
         # resample the predication self attention to input spacing
         input_sitk = subject['input'].as_sitk()
@@ -672,10 +715,12 @@ class rAIdiologistInferencer(BinaryClassificationInferencer):
         r"""This hook gen copies the playback from rAIdiologist after each forward run"""
         def copy_playback(module, input, output):
             if isinstance(module, rAIdiologist):
+                if not getattr(module, 'RECORD_ON', False):
+                    return
                 playback = module.get_playback()
                 if len(playback) == 0:
                     self._logger.warning("No playback is available.")
-                self.playbacks.extend(module.get_playback())
+                self.playbacks.extend(playback)
             return
         return copy_playback
 
