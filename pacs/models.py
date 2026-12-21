@@ -69,10 +69,18 @@ class PullResult:
     files: list[Path]
     series: Optional[SeriesSummary] = None
     ephemeral: bool = True
+    extracted_contrast: str = ""
+    original_file_count: int = 0
+    _cleanup_dir: Optional[Path] = field(default=None, repr=False, compare=False)
 
     def cleanup(self) -> None:
-        """Remove ``dicom_dir`` cleanly when this pull is ephemeral."""
-        if self.ephemeral and self.dicom_dir and Path(self.dicom_dir).exists():
+        """Remove the pull directory (and any extracted subdir) cleanly when ephemeral."""
+        if not self.ephemeral:
+            return
+        root = self._cleanup_dir
+        if root and Path(root).exists():
+            shutil.rmtree(root, ignore_errors=True)
+        if self.dicom_dir and Path(self.dicom_dir).exists():
             shutil.rmtree(self.dicom_dir, ignore_errors=True)
 
     def __enter__(self) -> "PullResult":
