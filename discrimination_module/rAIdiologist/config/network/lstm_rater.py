@@ -710,3 +710,29 @@ class TransformerEncoderLayerWithAttn(nn.TransformerEncoderLayer):
         resized_sa_pred = tio.ScalarImage(tensor=pred_norm.type(torch.int16).cpu())
         resized_sa_conf = tio.ScalarImage(tensor=conf_norm.type(torch.int16).cpu())
         return resized_sa_pred, resized_sa_conf
+
+    @staticmethod
+    def flip_lr_volume(x: torch.Tensor) -> torch.Tensor:
+        r"""Flip a canonical RAS+ ``(B, C, H, W, S)`` volume along patient left-right axis ``H`` (``dim=2``)."""
+        if x.dim() != 5:
+            raise ValueError(f"Expected 5D (B, C, H, W, S) tensor for L<->R flip, got shape {tuple(x.shape)}")
+        return torch.flip(x, dims=[2])
+
+    @staticmethod
+    def merge_lr_attention(
+        attn_ori: Union[tio.ScalarImage, torch.Tensor, np.ndarray],
+        attn_mir: Union[tio.ScalarImage, torch.Tensor, np.ndarray],
+    ) -> tio.ScalarImage:
+        r"""Align a mirrored ``(L, H, W, S)`` attention map back to original patient L<->R orientation,
+        average 50/50 with ``attn_ori``, and rescale to ``int16`` in ``[0, 1000]``."""
+        t_ori = attn_ori.data if isinstance(attn_ori, tio.ScalarImage) else torch.as_tensor(attn_ori)
+        t_mir = attn_mir.data if isinstance(attn_mir, tio.ScalarImage) else torch.as_tensor(attn_mir)
+        t_ori = t_ori.detach().float().cpu()
+        t_mir = torch.flip(t_mir.detach().float().cpu(), dims=[1])
+        merged = 0.5 * (t_ori + t_mir)
+        max_val = float(merged.max()) if merged.numel() > 0 else 0.0
+        if max_val > 0.0:
+            merged = torch.round(merged / max_val * 1000.0)
+        else:
+            merged = torch.zeros_like(merged)
+        return tio.ScalarImage(tensor=merged.clamp(0.0, 1000.0).type(torch.int16))

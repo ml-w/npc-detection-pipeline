@@ -169,6 +169,23 @@ class TestDualCropInference(unittest.TestCase):
         self.assertEqual(pred_img.data.dtype, torch.int16)
         self.assertEqual(int(pred_img.data.max()), 1000)
 
+    def test_flip_lr_volume_and_merge_lr_attention(self):
+        x = torch.arange(1 * 1 * 4 * 3 * 2, dtype=torch.float32, device=_device()).reshape(1, 1, 4, 3, 2)
+        xf = TransformerEncoderLayerWithAttn.flip_lr_volume(x)
+        self.assertEqual(tuple(xf.shape), tuple(x.shape))
+        self.assertTrue(torch.equal(xf[:, :, 0, :, :], x[:, :, 3, :, :]))
+        self.assertTrue(torch.equal(TransformerEncoderLayerWithAttn.flip_lr_volume(xf), x))
+
+        ori = torch.zeros(2, 4, 3, 2, dtype=torch.int16)
+        mir = torch.zeros(2, 4, 3, 2, dtype=torch.int16)
+        ori[:, 0, 1, 0] = 800
+        mir[:, 3, 1, 0] = 600  # aligns to h=0 after flipping axis 1 back
+        merged = TransformerEncoderLayerWithAttn.merge_lr_attention(ori, mir)
+        self.assertEqual(tuple(merged.data.shape), (2, 4, 3, 2))
+        self.assertEqual(merged.data.dtype, torch.int16)
+        self.assertEqual(int(merged.data[0, 0, 1, 0]), 1000)
+        self.assertEqual(int(merged.data[0, 3, 1, 0]), 0)
+
     # Point 2: training scope guard (must equal master) and inference token/mask formula
     def test_training_flag_on_equals_flag_off(self):
         x = _rand(1, 1, 32, 32, 5)

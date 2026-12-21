@@ -96,6 +96,7 @@ class InferenceResult:
     elapsed_s: float
     input_hash: str                      # content hash of the input: SHA-256 of the NIfTI file, or series hash for DICOM
     dual_crop: bool                      # True if the dual-crop inference path was active
+    lr_merge: bool = False               # True if patient L<->R mirror merge (symmetric TTA) was active
     warnings: List[str] = field(default_factory=list)
     volume: Optional[np.ndarray] = None      # (H, W, S) float32, RAS+, first slice dropped (as the attention)
     attention: Optional[np.ndarray] = None   # (layers, H, W, S) int16, 0..1000 (same scaling as results viewer)
@@ -793,7 +794,21 @@ _DUAL_CROP_CNN_STRIDE = 32
 _DUAL_CROP_SHIFTS: Tuple[Tuple[int, int], ...] = ((-16, -16), (16, 16))
 
 
-def _forward(net: nn.Module, tensor: torch.Tensor, with_attention: bool):
+def _merge_lr_attention(attn_ori: np.ndarray, attn_mir: np.ndarray) -> np.ndarray:
+    """Flip mirrored ``(L, H, W, S)`` attention back along patient L<->R axis ``H`` (axis=1),
+    average 50/50 with ``attn_ori``, and rescale to ``int16`` in ``[0, 1000]``."""
+    ori = np.asarray(attn_ori, dtype=np.float32)
+    mir_aligned = np.asarray(attn_mir, dtype=np.float32)[:, ::-1, :, :]
+    merged = 0.5 * (ori + mir_aligned)
+    max_val = float(merged.max()) if merged.size > 0 else 0.0
+    if max_val > 0.0:
+        merged = np.rint(merged / max_val * 1000.0)
+    else:
+        merged = np.zeros_like(merged, dtype=np.float32)
+    return np.clip(merged, 0.0, 1000.0).astype(np.int16)
+
+
+def _forward_single_orientation(net: nn.Module, tensor: torch.Tensor, with_attention: bool):
     import torch
     if getattr(net, "_dual_crop_mode", "off") == "shifted_16px":
         # Approach 1a: exact validated unshifted (0, 0) pass for malignancy score +
@@ -840,6 +855,23 @@ def _forward(net: nn.Module, tensor: torch.Tensor, with_attention: bool):
                 "views": 2 if getattr(net, '_dual_view_inference_enabled', lambda: False)() else 1}
         attention = _attention_volume(playback[-1], tensor, grid)
     net.clean_playback()
+    return out, attention
+
+
+def _forward(net: nn.Module, tensor: torch.Tensor, with_attention: bool, *, lr_merge: bool = False):
+    import torch
+    out_ori, attn_ori = _forward_single_orientation(net, tensor, with_attention)
+    if not lr_merge:
+        return out_ori, attn_ori
+    # Patient L<->R mirror orientation in canonical RAS+ (dim 2 = H)
+    mir_tensor = torch.flip(tensor, dims=[2])
+    out_mir, attn_mir = _forward_single_orientation(net, mir_tensor, with_attention)
+    out = 0.5 * (out_ori + out_mir)
+    attention = (
+        _merge_lr_attention(attn_ori, attn_mir)
+        if (with_attention and attn_ori is not None and attn_mir is not None)
+        else None
+    )
     return out, attention
 
 
@@ -1088,8 +1120,8 @@ def _set_inference_cache(key: tuple, result: InferenceResult) -> None:
 def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool,
                 with_attention: bool, device: str, checkpoint, models_dir, case_name: Optional[str],
                 series_uid: Optional[str], progress: ProgressFn,
-                rai_dual_crop_inference: bool = False, use_cache: bool = True,
-                cache_results: bool = True,
+                rai_dual_crop_inference: bool = False, lr_merge: bool = False,
+                use_cache: bool = True, cache_results: bool = True,
                 precomputed_seg: Optional[Path] = None) -> InferenceResult:
     """Score one case. ``files`` is ``[nifti]`` for kind ``"nifti"``, or the input files of one DICOM series for
     kind ``"dicom"``.
@@ -1132,7 +1164,7 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
         effective_normalize = (kind == "dicom") or bool(normalize)
         cache_key = (
             input_hash, str(dev), get_file_hash(net_check), bool(rai_dual_crop_inference),
-            bool(with_attention), effective_normalize, bool(localize),
+            bool(lr_merge), bool(with_attention), effective_normalize, bool(localize),
             _dir_weights_hash(models_dir / "Normalization-T2w-fs"),
             _dir_weights_hash(seg_ckpt_key), f"precomputed={precomputed_hash}"
         )
@@ -1162,8 +1194,9 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
                 net._dual_crop_mode = "shifted_16px" if rai_dual_crop_inference else "off"
             except AttributeError:
                 pass
+            fwd_kwargs = {"lr_merge": True} if lr_merge else {}
             try:
-                out, attention = _forward(net, tensor, with_attention)
+                out, attention = _forward(net, tensor, with_attention, **fwd_kwargs)
             except (RuntimeError, NotImplementedError) as exc:
                 # Some ops are missing on MPS; retry on CPU once instead of failing the user.
                 if dev.type != "mps":
@@ -1176,7 +1209,7 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
                 except AttributeError:
                     pass
                 tensor = tensor.cpu()
-                out, attention = _forward(net, tensor, with_attention)
+                out, attention = _forward(net, tensor, with_attention, **fwd_kwargs)
 
         score, raw = _parse_scores(out)
         volume = tensor[0, 0, :, :, 1:].cpu().numpy().astype(np.float32) if with_attention else None
@@ -1203,6 +1236,7 @@ def _score_case(kind: str, files: List[Path], *, normalize: bool, localize: bool
             normalized_image=sitk.ReadImage(str(nii)),
             segmentation=segmentation, segmentation_image=segmentation_image,
             dual_crop=dual_crop_active,
+            lr_merge=bool(lr_merge),
         )
         # Keyed by the requested device: a result that fell back from MPS to CPU is also served to later MPS requests.
         if use_cache and cache_results:
@@ -1218,6 +1252,7 @@ def run_inference(
     normalize: bool = False,
     localize: bool = True,
     rai_dual_crop_inference: bool = False,
+    lr_merge: bool = False,
     with_attention: bool = True,
     device: str = "auto",
     checkpoint: Optional[Union[str, Path]] = None,
@@ -1240,6 +1275,9 @@ def run_inference(
             ``normalize``; when ``False`` (or no localisation weights), the volume is centre-cropped.
         rai_dual_crop_inference: enables D1 Approach 1a (locked unshifted (0,0) malignancy score +
             2-pass ±16 px replicate-padded Exact-RF attention heatmap, replacing legacy Concat dual-crop).
+        lr_merge: enables patient left-right mirror merge (symmetric TTA): runs both original and L<->R
+            mirrored orientations, averages logits, and merges flip-aligned attention maps. Works with both
+            Original (``rai_dual_crop_inference=False``) and D1 (``rai_dual_crop_inference=True``).
         with_attention: also return the self-attention volume (slower, more memory).
         device: ``auto`` | ``cpu`` | ``cuda`` | ``mps``.
         series_uid: DICOM only.  UID of the series to score (from :func:`list_dicom_series`).  Required when the
@@ -1253,6 +1291,7 @@ def run_inference(
                              "Use run_inference_batch for several cases.")
         return _score_case(kind, files, normalize=normalize, localize=localize,
                            rai_dual_crop_inference=rai_dual_crop_inference,
+                           lr_merge=lr_merge,
                            with_attention=with_attention, device=device,
                            checkpoint=checkpoint, models_dir=models_dir, case_name=case_name,
                            series_uid=series_uid, progress=progress or (lambda f, m: None),
@@ -1268,6 +1307,7 @@ def run_inference_batch(
     normalize: bool = False,
     localize: bool = True,
     rai_dual_crop_inference: bool = False,
+    lr_merge: bool = False,
     with_attention: bool = True,
     device: str = "auto",
     checkpoint: Optional[Union[str, Path]] = None,
@@ -1322,6 +1362,7 @@ def run_inference_batch(
             try:
                 res = _score_case(kind, case_files, normalize=normalize, localize=localize,
                                   rai_dual_crop_inference=rai_dual_crop_inference,
+                                  lr_merge=lr_merge,
                                   with_attention=with_attention,
                                   device=device, checkpoint=checkpoint, models_dir=models_dir, case_name=None,
                                   series_uid=uid, progress=case_progress, use_cache=use_cache,

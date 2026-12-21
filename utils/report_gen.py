@@ -1397,6 +1397,7 @@ if _HAS_REPORTLAB:
                 f"normalized={'yes' if d.get('normalized') else 'no'} | "
                 f"localized={'yes' if localized else 'no'} | "
                 f"dual_crop={'yes' if d.get('dual_crop') else 'no'} | "
+                f"lr_merge={'yes' if d.get('lr_merge') else 'no'} | "
                 f"device={d.get('device') or 'N/A'} | "
                 f"hash={hash_short}"
             )
@@ -1701,6 +1702,7 @@ def generate_report(
         "normalized": getattr(res, "normalized", False),
         "localized": localized,
         "dual_crop": getattr(res, "dual_crop", False),
+        "lr_merge": getattr(res, "lr_merge", False),
         "device": getattr(res, "device", "N/A"),
         "input_hash": getattr(res, "input_hash", "N/A"),
         "warnings": list(getattr(res, "warnings", None) or []),

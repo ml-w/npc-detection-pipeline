@@ -40,6 +40,7 @@ class rAIdiologistSolverCFG(ClassificationSolverCFG):
     rAI_classification    : bool = False
     rAI_inf_save_playbacks: bool = False
     rAI_pretrain_mode     : bool = False
+    rAI_lr_merge          : bool = False
 
     loss_function = nn.BCEWithLogitsLoss()
     net = rAIdiologist(1)
@@ -60,6 +61,7 @@ class rAIdiologistSolver(BinaryClassificationSolver):
         rAI_classification    : bool
         rAI_inf_save_playbacks: bool
         rAI_pretrain_mode     : bool
+        rAI_lr_merge          : bool
         # ClassificationSolverCFG
         ordinal_class         : bool
         ordinal_mse           : bool
@@ -446,7 +448,10 @@ class rAIdiologistInferencer(BinaryClassificationInferencer):
                 # When dual-crop is requested, run Approach 1a (D1):
                 # score strictly on the validated unshifted (0,0) pass (zero score drift & zero Concat OOD VRAM),
                 # then reconstruct the +-16 px replicate-padded Exact-RF heatmap in _save_playback().
+                # When rAI_lr_merge is enabled, also run the patient L<->R mirrored orientation and average logits
+                # (works cleanly with both Original and D1).
                 dual_active = self._dual_view_active()
+                lr_active = self._lr_merge_active()
                 prev_dual = getattr(self.net, 'rai_dual_crop_inference', False)
                 prev_rec = getattr(self.net, 'RECORD_ON', False)
                 if dual_active:
@@ -455,10 +460,21 @@ class rAIdiologistInferencer(BinaryClassificationInferencer):
                 try:
                     if isinstance(input_tensor, (list, tuple)):
                         out = self.net(*input_tensor)
+                        if lr_active:
+                            mir_inputs = [
+                                TransformerEncoderLayerWithAttn.flip_lr_volume(t) if isinstance(t, torch.Tensor) and t.dim() == 5 else t
+                                for t in input_tensor
+                            ]
+                            out_mir = self.net(*mir_inputs)
+                            out = 0.5 * (out + out_mir)
                     else:
                         if input_tensor.dim() == 3:
                             input_tensor = input_tensor.unsqueeze(0)
                         out = self.net(input_tensor)
+                        if lr_active:
+                            mir_in = TransformerEncoderLayerWithAttn.flip_lr_volume(input_tensor)
+                            out_mir = self.net(mir_in)
+                            out = 0.5 * (out + out_mir)
                 finally:
                     if dual_active:
                         self.net.rai_dual_crop_inference = prev_dual
@@ -539,10 +555,42 @@ class rAIdiologistInferencer(BinaryClassificationInferencer):
         r"""True when the half-patch dual-view inference path runs (flag on and radiology inference mode)."""
         return bool(getattr(self.net, 'rai_dual_crop_inference', False)) and int(self.net._mode) in (2, 3, -1)
 
+    def _lr_merge_active(self) -> bool:
+        r"""True when patient L<->R mirror merge (symmetric TTA) is enabled in radiology inference mode."""
+        return bool(getattr(self, 'rAI_lr_merge', False)) and int(self.net._mode) in (2, 3, -1)
+
+    def _run_d1_shifted_sa(self, in_5d: torch.Tensor, grid_size: dict, uid: str):
+        """Run 2-pass +-16 px replicate-padded Exact-RF attention reconstruction for one orientation."""
+        shifts = ((-16, -16), (16, 16))
+        playbacks_and_shifts = []
+        prev_dual = getattr(self.net, 'rai_dual_crop_inference', False)
+        prev_rec = getattr(self.net, 'RECORD_ON', False)
+        try:
+            self.net.rai_dual_crop_inference = False
+            for dy, dx in shifts:
+                shifted = TransformerEncoderLayerWithAttn.shift_inplane_replicate(in_5d, dy, dx)
+                self.net.RECORD_ON = True
+                self.net.clean_playback()
+                with torch.no_grad():
+                    _ = self.net(shifted)
+                pb = self.net.get_playback()
+                if not pb:
+                    self._logger.warning(f"No playback recorded for {uid} during D1 shift ({dy}, {dx})")
+                    return None, None
+                playbacks_and_shifts.append((pb[-1], (dy, dx)))
+                self.net.clean_playback()
+        finally:
+            self.net.rai_dual_crop_inference = prev_dual
+            self.net.RECORD_ON = prev_rec
+        return TransformerEncoderLayerWithAttn.sa_from_shifted_playbacks(
+            playbacks_and_shifts, in_5d, grid_size, cnn_stride=32
+        )
+
     def _save_playback(self, subject):
         """Save playback for a single subject"""
         uid = subject.get('uid', 'unknown')
         dual_active = self._dual_view_active()
+        lr_active = self._lr_merge_active()
         if not dual_active and (not hasattr(self, 'playbacks') or len(self.playbacks) == 0):
             self._logger.warning(f"No playback available for {uid}")
             return
@@ -551,58 +599,48 @@ class rAIdiologistInferencer(BinaryClassificationInferencer):
         out_path = Path(self.output_dir) / 'SelfAttention'
         out_path.mkdir(exist_ok=True, parents=True)
 
+        grid_size = {
+            'h': self.net._grid_size[0],
+            'w': self.net._grid_size[1],
+            's': input_tensor.shape[-1] - 1,
+            'views': 1,
+        }
+
         if dual_active:
             # Approach 1a (D1): two independent single-view +-16 px replicate-padded Exact-RF passes
             in_5d = input_tensor.unsqueeze(0) if input_tensor.dim() == 4 else input_tensor
             in_5d = self._match_type_with_network(in_5d)
-            shifts = ((-16, -16), (16, 16))
-            playbacks_and_shifts = []
-            prev_dual = getattr(self.net, 'rai_dual_crop_inference', False)
-            prev_rec = getattr(self.net, 'RECORD_ON', False)
-            try:
-                self.net.rai_dual_crop_inference = False
-                for dy, dx in shifts:
-                    shifted = TransformerEncoderLayerWithAttn.shift_inplane_replicate(in_5d, dy, dx)
-                    self.net.RECORD_ON = True
-                    self.net.clean_playback()
-                    with torch.no_grad():
-                        _ = self.net(shifted)
-                    pb = self.net.get_playback()
-                    if not pb:
-                        self._logger.warning(f"No playback recorded for {uid} during D1 shift ({dy}, {dx})")
-                        return
-                    playbacks_and_shifts.append((pb[-1], (dy, dx)))
-                    self.net.clean_playback()
-            finally:
-                self.net.rai_dual_crop_inference = prev_dual
-                self.net.RECORD_ON = prev_rec
-
-            grid_size = {
-                'h': self.net._grid_size[0],
-                'w': self.net._grid_size[1],
-                's': input_tensor.shape[-1] - 1,
-                'views': 1,
-            }
             self._logger.info(
-                f"D1 Approach 1a SA reconstruction for {uid}: 2-pass +-16 px replicate-padded Exact-RF "
-                f"(locked unshifted score) -> {input_tensor.shape[-3]}x{input_tensor.shape[-2]}"
+                f"D1 Approach 1a SA reconstruction for {uid} (lr_merge={lr_active}): "
+                f"2-pass +-16 px replicate-padded Exact-RF -> {input_tensor.shape[-3]}x{input_tensor.shape[-2]}"
             )
-            pb_pred, pb_conf = TransformerEncoderLayerWithAttn.sa_from_shifted_playbacks(
-                playbacks_and_shifts, in_5d, grid_size, cnn_stride=32
-            )
+            pb_pred, pb_conf = self._run_d1_shifted_sa(in_5d, grid_size, uid)
+            if pb_pred is None:
+                return
+            if lr_active:
+                mir_5d = TransformerEncoderLayerWithAttn.flip_lr_volume(in_5d)
+                pb_pred_mir, pb_conf_mir = self._run_d1_shifted_sa(mir_5d, grid_size, uid)
+                if pb_pred_mir is None:
+                    return
+                pb_pred = TransformerEncoderLayerWithAttn.merge_lr_attention(pb_pred, pb_pred_mir)
+                pb_conf = TransformerEncoderLayerWithAttn.merge_lr_attention(pb_conf, pb_conf_mir)
         else:
-            # Get the last playback
-            playback = self.playbacks[-1]
-            grid_size = {
-                'h': self.net._grid_size[0],
-                'w': self.net._grid_size[1],
-                's': input_tensor.shape[-1] - 1,
-                'views': 1,
-            }
-            self._logger.info(
-                "Single-view SA reconstruction (dual-crop flag off or mode not in 2|3|-1); using 8x8 grid + trilinear."
-            )
-            pb_pred, pb_conf = TransformerEncoderLayerWithAttn.sa_from_playback(playback, input_tensor, grid_size)
+            if lr_active and len(self.playbacks) >= 2:
+                self._logger.info(
+                    f"Single-view + L<->R mirror merge SA reconstruction for {uid}; 8x8 grid + trilinear."
+                )
+                pb_ori, pb_mir = self.playbacks[-2], self.playbacks[-1]
+                pb_pred_ori, pb_conf_ori = TransformerEncoderLayerWithAttn.sa_from_playback(pb_ori, input_tensor, grid_size)
+                pb_pred_mir, pb_conf_mir = TransformerEncoderLayerWithAttn.sa_from_playback(pb_mir, input_tensor, grid_size)
+                pb_pred = TransformerEncoderLayerWithAttn.merge_lr_attention(pb_pred_ori, pb_pred_mir)
+                pb_conf = TransformerEncoderLayerWithAttn.merge_lr_attention(pb_conf_ori, pb_conf_mir)
+            else:
+                # Get the last playback
+                playback = self.playbacks[-1]
+                self._logger.info(
+                    "Single-view SA reconstruction (dual-crop flag off or mode not in 2|3|-1); using 8x8 grid + trilinear."
+                )
+                pb_pred, pb_conf = TransformerEncoderLayerWithAttn.sa_from_playback(playback, input_tensor, grid_size)
 
         # resample the predication self attention to input spacing
         input_sitk = subject['input'].as_sitk()

@@ -124,6 +124,9 @@ The **Advanced** expander in the Streamlit app holds:
 * **Enhanced attention — D1 (±16 px Exact-RF)** (default off) — replaces legacy Concat dual-crop (`rai_dual_crop_inference`):
   locks the malignancy probability to the validated unshifted `(0,0)` pass (zero score drift) while fusing two
   independent `±16 px` replicate-padded Exact-RF passes to close the 64 px midline gap (~3x discriminator runtime, zero extra VRAM).
+* **L↔R mirror merge (symmetric TTA)** (default off) — runs both the original and patient left-right mirrored
+  orientations, averages logits, and merges flip-aligned attention maps to reduce laterality bias and airway false
+  positives. Compatible with both Original (`dual_crop=False`) and D1 (`dual_crop=True`, ~2x discriminator runtime, zero extra VRAM).
 
 ## Caching & Performance
 

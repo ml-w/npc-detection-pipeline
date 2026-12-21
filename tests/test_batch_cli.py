@@ -441,7 +441,7 @@ class TestBatchRun:
         with open(out / "results.csv", newline="", encoding="utf-8") as fh:
             header = next(csv.reader(fh))
         for col in ("case", "stem", "input", "status", "score", "prediction", "decision_threshold",
-                    "input_kind", "normalized", "localized", "dual_crop", "device", "elapsed_s",
+                    "input_kind", "normalized", "localized", "dual_crop", "lr_merge", "device", "elapsed_s",
                     "input_hash", "segmentation_path", "attention_grid_path", "attention_slices_dir",
                     "warnings", "error"):
             assert col in header
@@ -471,6 +471,16 @@ class TestBatchRun:
     def test_dual_crop_default_and_flag(self, tmp_path, weights, nifti_inputs, scorer, flag, expected):
         _run_batch(self._args(weights, nifti_inputs[:1], tmp_path / "d", *flag))
         assert scorer["calls"][-1]["rai_dual_crop_inference"] is expected
+
+    @pytest.mark.parametrize("flag, expected", [([], False), (["--lr-merge"], True), (["--no-lr-merge"], False)])
+    def test_lr_merge_default_and_flag(self, tmp_path, weights, nifti_inputs, scorer, flag, expected):
+        _run_batch(self._args(weights, nifti_inputs[:1], tmp_path / "lr", *flag))
+        assert scorer["calls"][-1]["lr_merge"] is expected
+
+    def test_dual_crop_and_lr_merge_together(self, tmp_path, weights, nifti_inputs, scorer):
+        _run_batch(self._args(weights, nifti_inputs[:1], tmp_path / "dlr", "--dual-crop", "--lr-merge"))
+        assert scorer["calls"][-1]["rai_dual_crop_inference"] is True
+        assert scorer["calls"][-1]["lr_merge"] is True
 
     def test_per_case_failure_is_recorded_and_batch_continues(self, tmp_path, weights, nifti_inputs, scorer):
         def flaky(files, **kw):
@@ -573,6 +583,50 @@ class TestDualCropWiring:
                                                   "--checkpoint", str(ckpt), "--dual-crop"])
         assert r.exit_code == 0, r.output
         assert self._dual_kwarg(heavy_stubbed) is True
+
+    @pytest.mark.parametrize("command", ["discriminate", "pipeline", "batch"])
+    def test_lr_merge_param_default_false(self, command):
+        p = next(p for p in cli_inference.cli.commands[command].params if p.name == "lr_merge")
+        assert p.default is False
+        assert "--lr-merge" in p.opts and "--no-lr-merge" in p.secondary_opts
+
+    def test_discriminate_lr_merge_flag_with_and_without_dual_crop(self, tmp_path, heavy_stubbed):
+        inp, prob = tmp_path / "in", tmp_path / "prob"
+        inp.mkdir(); prob.mkdir()
+        ckpt = tmp_path / "c.pt"; ckpt.write_bytes(b"x")
+        for flags, exp_dual, exp_lr in (
+            ([], False, False),
+            (["--lr-merge"], False, True),
+            (["--dual-crop", "--lr-merge"], True, True),
+        ):
+            heavy_stubbed.reset_mock()
+            r = CliRunner().invoke(
+                cli_inference.cli,
+                ["discriminate", str(inp), str(prob), str(tmp_path / "o"), "--checkpoint", str(ckpt), *flags],
+            )
+            assert r.exit_code == 0, r.output
+            assert heavy_stubbed.call_args.kwargs["dual_crop"] is exp_dual
+            assert heavy_stubbed.call_args.kwargs["lr_merge"] is exp_lr
+
+    def test_pipeline_lr_merge_flag_reaches_discrimination(self, tmp_path, heavy_stubbed, weights):
+        inp = tmp_path / "in"
+        inp.mkdir()
+        (weights["models_dir"] / "Normalization-T2w-fs").mkdir(exist_ok=True)
+        for flags, exp_dual, exp_lr in (
+            (["--lr-merge"], False, True),
+            (["--dual-crop", "--lr-merge"], True, True),
+        ):
+            heavy_stubbed.reset_mock()
+            r = CliRunner().invoke(
+                cli_inference.cli,
+                ["pipeline", str(inp), str(tmp_path / f"o_{exp_dual}_{exp_lr}"),
+                 "--models-dir", str(weights["models_dir"]),
+                 "--rai-checkpoint", str(weights["checkpoint"]),
+                 "--skip-norm", *flags],
+            )
+            assert r.exit_code == 0, r.output
+            assert heavy_stubbed.call_args.kwargs["dual_crop"] is exp_dual
+            assert heavy_stubbed.call_args.kwargs["lr_merge"] is exp_lr
 
     def test_pipeline_dual_crop_flag_reaches_discrimination(self, tmp_path, heavy_stubbed, weights):
         inp = tmp_path / "in"
@@ -820,7 +874,7 @@ NS_FULL = api.PATCH_SIZE[2] - 1      # slices per case that _inspect_case_state 
 RESUME_STEMS = ("NPC001", "NPC002", "NPC003")
 
 
-def _full_result(case_id, *, with_seg, dual, normalized, score=0.8):
+def _full_result(case_id, *, with_seg, dual, normalized, score=0.8, lr_merge=False):
     import SimpleITK as sitk
 
     rng = np.random.default_rng(0)
@@ -834,7 +888,7 @@ def _full_result(case_id, *, with_seg, dual, normalized, score=0.8):
     return api.InferenceResult(
         case_id=case_id, score=score, decision=score >= 0.5, device="cpu", input_kind="nifti",
         normalized=normalized, raw_outputs=[score, 0.5, score], elapsed_s=0.01, input_hash="abc123",
-        warnings=[], dual_crop=dual, volume=volume, attention=attention, segmentation=seg,
+        warnings=[], dual_crop=dual, lr_merge=lr_merge, volume=volume, attention=attention, segmentation=seg,
         segmentation_image=seg_img,
     )
 
@@ -852,14 +906,15 @@ def resume_scorer(monkeypatch):
     def fake(kind, files, **kw):
         name = Path(files[0]).name
         calls.append({"name": name, "normalize": kw["normalize"], "localize": kw["localize"],
-                      "dual": kw["rai_dual_crop_inference"], "precomputed_seg": kw["precomputed_seg"]})
+                      "dual": kw["rai_dual_crop_inference"], "lr_merge": kw.get("lr_merge", False),
+                      "precomputed_seg": kw["precomputed_seg"]})
         if name in state["fail_on"]:
             raise RuntimeError(f"injected failure for {name}")
         if state["crash_on"] == name:
             raise _SimulatedCrash(name)
         has_seg = bool(kw["localize"]) or kw["precomputed_seg"] is not None
         return _full_result(name, with_seg=has_seg, dual=kw["rai_dual_crop_inference"],
-                            normalized=kw["normalize"])
+                            normalized=kw["normalize"], lr_merge=kw.get("lr_merge", False))
 
     monkeypatch.setattr(api, "_score_case", fake)
     return {"calls": calls, "state": state}
@@ -1014,6 +1069,18 @@ class TestResumeSkipAndRerun:
             assert c["dual"] is True
             assert c["precomputed_seg"] == _seg(out, c["name"][:-7])
         assert {r["dual_crop"] for r in _read_csv(out / "results.csv")} == {"true"}
+
+    def test_lr_merge_mismatch_reuses_segmentation_and_reruns_step3(self, tmp_path, weights, nifti_inputs,
+                                                                    resume_scorer):
+        out = tmp_path / "out"
+        _run_batch(_batch_args(weights, nifti_inputs, out))
+        resume_scorer["calls"].clear()
+        r2 = _run_batch(_batch_args(weights, nifti_inputs, out, "--resume", "--lr-merge"))
+        assert r2.exit_code == 0, r2.output
+        assert len(resume_scorer["calls"]) == 3
+        assert all(c["lr_merge"] is True for c in resume_scorer["calls"])
+        assert all(c["precomputed_seg"] is not None for c in resume_scorer["calls"])
+        assert {r["lr_merge"] for r in _read_csv(out / "results.csv")} == {"true"}
         assert "3 cases: 3 ok, 0 failed, 0 skipped" in r2.stdout
 
     def test_skip_localization_resume_skips_all_complete_cases(self, tmp_path, weights, nifti_inputs,

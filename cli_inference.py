@@ -327,6 +327,7 @@ def run_discrimination(
     id_list: Optional[str],
     logger: MNTSLogger,
     dual_crop: bool = False,
+    lr_merge: bool = False,
 ) -> None:
     """Run rAIdiologist inference with self-attention / playback maps enabled."""
     _import_pipeline_deps()
@@ -373,6 +374,7 @@ def run_discrimination(
         unpack_key_inference=['input'],
         rAI_inf_save_playbacks=True,
         rAI_fixed_mode=-1,
+        rAI_lr_merge=lr_merge,
     )
 
     controller_cfg = PMIControllerCFG(
@@ -594,6 +596,8 @@ def localize_cmd(
               help="Comma-separated case IDs, or path to a .txt/.ini file.")
 @click.option('--dual-crop/--no-dual-crop', default=False, show_default=True,
               help="D1 Approach 1a: locked (0,0) score + 2-pass ±16 px replicate-padded Exact-RF attention.")
+@click.option('--lr-merge/--no-lr-merge', default=False, show_default=True,
+              help="Patient L<->R mirror merge (symmetric TTA): averages original & mirrored logits and flip-aligned attention maps. Works with both Original and D1.")
 def discriminate_cmd(
     input_dir: Path,
     probmap_dir: Path,
@@ -602,6 +606,7 @@ def discriminate_cmd(
     id_globber: str,
     id_list: Optional[str],
     dual_crop: bool,
+    lr_merge: bool,
 ) -> None:
     """Run rAIdiologist discrimination and generate self-attention playback maps.
 
@@ -629,6 +634,7 @@ def discriminate_cmd(
             id_list=resolved_id_list,
             logger=logger,
             dual_crop=dual_crop,
+            lr_merge=lr_merge,
         )
         logger.info(f"Discrimination results → {output_dir}")
 
@@ -669,6 +675,8 @@ def discriminate_cmd(
               help="Limit processing to the first three cases (quick sanity check).")
 @click.option('--dual-crop/--no-dual-crop', default=False, show_default=True,
               help="D1 Approach 1a: locked (0,0) score + 2-pass ±16 px replicate-padded Exact-RF attention.")
+@click.option('--lr-merge/--no-lr-merge', default=False, show_default=True,
+              help="Patient L<->R mirror merge (symmetric TTA): averages original & mirrored logits and flip-aligned attention maps. Works with both Original and D1.")
 def pipeline(
     input_dir: Path,
     output_dir: Path,
@@ -681,6 +689,7 @@ def pipeline(
     keep_intermediate: bool,
     debug: bool,
     dual_crop: bool,
+    lr_merge: bool,
 ) -> None:
     """End-to-end NPC screening: normalisation → segmentation → discrimination → playback maps.
 
@@ -764,6 +773,7 @@ def pipeline(
                 id_list=resolved_id_list,
                 logger=logger,
                 dual_crop=dual_crop,
+                lr_merge=lr_merge,
             )
             logger.info(f"Discrimination results → {rai_out_dir}")
 
@@ -775,7 +785,7 @@ def pipeline(
 
 def _format_summary_table(rows: List[Dict[str, Any]]) -> str:
     """Format a summary table for stdout."""
-    header = f"{'#':<3} {'Case':<30} {'Status':<10} {'P(malig)':<10} {'Prediction':<20} {'Dual':<6} {'Device':<8} {'Time(s)':<8}"
+    header = f"{'#':<3} {'Case':<30} {'Status':<10} {'P(malig)':<10} {'Prediction':<20} {'Dual':<6} {'LR':<5} {'Device':<8} {'Time(s)':<8}"
     lines = [header]
     for i, r in enumerate(rows, 1):
         case = r['case'][:30]
@@ -798,6 +808,13 @@ def _format_summary_table(rows: List[Dict[str, Any]]) -> str:
             dual = "yes" if raw_dual.strip().lower() == "true" else "no"
         else:
             dual = "no"
+        raw_lr = r.get('lr_merge')
+        if isinstance(raw_lr, bool):
+            lr = "yes" if raw_lr else "no"
+        elif isinstance(raw_lr, str):
+            lr = "yes" if raw_lr.strip().lower() == "true" else "no"
+        else:
+            lr = "no"
         device = r.get('device') or '-'
         raw_elapsed = r.get('elapsed_s')
         if isinstance(raw_elapsed, (float, int)):
@@ -810,7 +827,7 @@ def _format_summary_table(rows: List[Dict[str, Any]]) -> str:
         else:
             elapsed = "-"
         
-        line = f"{i:<3} {case:<30} {status:<10} {score:<10} {pred:<20} {dual:<6} {device:<8} {elapsed:<8}"
+        line = f"{i:<3} {case:<30} {status:<10} {score:<10} {pred:<20} {dual:<6} {lr:<5} {device:<8} {elapsed:<8}"
         lines.append(line)
         if r.get('error'):
             err_text = str(r['error']).replace('\n', ' ')[:60]
@@ -844,6 +861,7 @@ def _inspect_case_state(
     existing_rows: Dict[str, Dict[str, Any]],
     expected_slices: Optional[int] = None,
     *,
+    lr_merge: bool = False,
     input_hash: Optional[str] = None,
     checkpoint_hash: Optional[str] = None,
     attention_reduce: Optional[str] = None,
@@ -911,9 +929,11 @@ def _inspect_case_state(
         if expected_slices > 0 and all(_is_valid_png(p) for p in expected_paths):
             valid_pngs = True
 
+    row_lr = row.get('lr_merge', 'false') if row else ''
     valid_csv = (
         bool(row) and row.get('status') == 'ok' and
         row.get('dual_crop') == ('true' if dual_crop else 'false') and
+        row_lr == ('true' if lr_merge else 'false') and
         row.get('localized') == ('true' if localize else 'false') and
         row.get('normalized') == ('true' if normalize else 'false')
     )
@@ -924,6 +944,7 @@ def _inspect_case_state(
     elif meta is not None:
         if (
             meta.get('dual_crop') != bool(dual_crop)
+            or bool(meta.get('lr_merge', False)) != bool(lr_merge)
             or meta.get('localized') != bool(localize)
             or meta.get('normalized') != bool(normalize)
         ):
@@ -984,7 +1005,7 @@ def _write_results_csv(rows: List[Dict[str, Any]], path: Path) -> None:
     """Write results to a CSV file atomically."""
     fieldnames = [
         'case', 'stem', 'input', 'status', 'score', 'prediction', 'decision_threshold',
-        'input_kind', 'normalized', 'localized', 'dual_crop', 'device', 'elapsed_s',
+        'input_kind', 'normalized', 'localized', 'dual_crop', 'lr_merge', 'device', 'elapsed_s',
         'input_hash', 'segmentation_path', 'attention_grid_path', 'attention_slices_dir',
         'warnings', 'error'
     ]
@@ -1023,6 +1044,7 @@ def _write_results_csv(rows: List[Dict[str, Any]], path: Path) -> None:
 @click.option('--skip-normalization', is_flag=True, help="NIfTI only: inputs are already Nyul-normalised. DICOM is always converted and normalised.")
 @click.option('--skip-localization', is_flag=True, help="Skip tumour segmentation; centre-crop instead (no mask, no contour).")
 @click.option('--dual-crop/--no-dual-crop', default=False, show_default=True, help="D1 Approach 1a: locked (0,0) score + 2-pass ±16 px replicate-padded Exact-RF attention.")
+@click.option('--lr-merge/--no-lr-merge', default=False, show_default=True, help="Patient L<->R mirror merge (symmetric TTA): averages original & mirrored logits and flip-aligned attention maps. Works with both Original and D1.")
 @click.option('--device', type=click.Choice(['auto', 'cpu', 'cuda', 'mps']), default='auto', show_default=True)
 @click.option('--all-series', is_flag=True, help="Score every T2w-fs series of each DICOM input as its own case.")
 @click.option('--series-uid', type=str, help="Score only this SeriesInstanceUID in each DICOM input.")
@@ -1040,6 +1062,7 @@ def batch_cmd(
     skip_normalization: bool,
     skip_localization: bool,
     dual_crop: bool,
+    lr_merge: bool,
     device: str,
     all_series: bool,
     series_uid: Optional[str],
@@ -1224,6 +1247,7 @@ def batch_cmd(
                         is_complete, needs_disc, precomputed_seg = _inspect_case_state(
                             stem, output_dir, not skip_localization, dual_crop, effective_normalize,
                             existing_rows_by_stem,
+                            lr_merge=lr_merge,
                             input_hash=case_input_hash,
                             checkpoint_hash=checkpoint_hash,
                             attention_reduce=attention_reduce,
@@ -1246,6 +1270,7 @@ def batch_cmd(
                             normalize=not skip_normalization,
                             localize=not skip_localization,
                             rai_dual_crop_inference=dual_crop,
+                            lr_merge=lr_merge,
                             with_attention=True,
                             device=device,
                             checkpoint=checkpoint,
@@ -1270,6 +1295,7 @@ def batch_cmd(
                             'normalized': res.normalized,
                             'localized': res.segmentation_image is not None,
                             'dual_crop': res.dual_crop,
+                            'lr_merge': bool(getattr(res, 'lr_merge', lr_merge)),
                             'device': res.device,
                             'input_kind': res.input_kind,
                             'input_hash': res.input_hash,
@@ -1313,6 +1339,7 @@ def batch_cmd(
                             'input_hash': case_input_hash,
                             'checkpoint_hash': checkpoint_hash,
                             'dual_crop': bool(res.dual_crop),
+                            'lr_merge': bool(getattr(res, 'lr_merge', lr_merge)),
                             'localized': res.segmentation_image is not None,
                             'normalized': bool(res.normalized),
                             'attention_reduce': attention_reduce,
@@ -1503,6 +1530,7 @@ def pacs_search(
 @click.option("--checkpoint", type=click.Path(path_type=Path), default=None, help="rAIdiologist checkpoint path.")
 @click.option("--models-dir", type=click.Path(path_type=Path), default=None, help="Directory with Normalization-T2w-fs & segmentation checkpoints.")
 @click.option("--dual-crop", is_flag=True, help="Enable D1 Approach 1a enhanced attention (locked (0,0) score + 2-pass ±16 px Exact-RF).")
+@click.option("--lr-merge", is_flag=True, help="Enable patient L<->R mirror merge (symmetric TTA). Works with both Original and D1.")
 @click.option("--export-dcm", type=click.Path(path_type=Path), default=None, help="Export DICOM Secondary Capture / SEG / PDF into DIR.")
 @click.option("--push", is_flag=True, help="Push exported DICOM results back to PACS (requires profile allow_push=True).")
 @click.option("--push-pdf", is_flag=True, help="Include Encapsulated PDF report in DICOM export/push.")
@@ -1519,6 +1547,7 @@ def pacs_pull(
     checkpoint: Optional[Path],
     models_dir: Optional[Path],
     dual_crop: bool,
+    lr_merge: bool,
     export_dcm: Optional[Path],
     push: bool,
     push_pdf: bool,
@@ -1574,6 +1603,7 @@ def pacs_pull(
                 normalize=True,
                 localize=True,
                 rai_dual_crop_inference=dual_crop,
+                lr_merge=lr_merge,
                 with_attention=True,
                 checkpoint=checkpoint,
                 models_dir=models_dir,
@@ -1584,6 +1614,8 @@ def pacs_pull(
                 "score": res.score,
                 "decision": res.decision,
                 "label": res.label,
+                "dual_crop": res.dual_crop,
+                "lr_merge": bool(getattr(res, "lr_merge", lr_merge)),
                 "device": res.device,
                 "elapsed_s": res.elapsed_s,
             }

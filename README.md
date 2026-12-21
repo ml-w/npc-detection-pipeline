@@ -38,7 +38,7 @@ Each step is independently callable, or you can run the full pipeline in one com
 
 ### Inference
 
-**Full end-to-end pipeline** (DICOM or NIfTI input; supports `--dual-crop / --no-dual-crop`, default `False`):
+**Full end-to-end pipeline** (DICOM or NIfTI input; supports `--dual-crop / --no-dual-crop` and `--lr-merge / --no-lr-merge`, both default `False`):
 
 ```bash
 python cli_inference.py pipeline /path/to/input /path/to/output \
@@ -95,6 +95,7 @@ The `batch` command supports:
 - Tumour segmentation mask export as `.nii.gz` on the original input grid.
 - Formatted summary table on stdout and detailed `results.csv`.
 - `--dual-crop / --no-dual-crop` support (default: `--no-dual-crop`).
+- `--lr-merge / --no-lr-merge` patient left-right mirror merge (symmetric TTA; default: `--no-lr-merge`; works with both Original and D1 `--dual-crop`).
 - Multi-series DICOM options (`--all-series`, `--series-uid`, `--include-non-t2w-fs`).
 - Content-addressable preprocessing cache (`--no-cache`, `--clear-cache`).
 - `--resume` flag to skip already-completed cases (atomic writes ensure integrity).
@@ -135,6 +136,7 @@ npc_batch_output/          # Default output for 'batch' command
 | `--skip-normalization` | NIfTI only: inputs are already Nyul-normalised (DICOM is always converted and normalised). |
 | `--skip-localization` | Skip tumour segmentation; centre-crop instead (no mask, no contour). |
 | `--dual-crop / --no-dual-crop` | Enhanced D1 Approach 1a attention: locked unshifted `(0,0)` score + 2-pass `±16 px` replicate-padded Exact-RF heatmap (replaces legacy Concat dual-crop; default: `--no-dual-crop`). |
+| `--lr-merge / --no-lr-merge` | Patient left-right mirror merge (symmetric TTA): averages original & mirrored logits and merges flip-aligned attention maps. Works with both Original and D1 `--dual-crop` (default: `--no-lr-merge`). |
 | `--device` | Inference device: `auto`, `cpu`, `cuda`, or `mps` (default: `auto`). |
 | `--all-series` | Score every T2w-fs series of each DICOM input as its own case. |
 | `--series-uid` | Score only this `SeriesInstanceUID` in each DICOM input (mutually exclusive with `--all-series`). |
@@ -153,11 +155,11 @@ npc_batch_output/          # Default output for 'batch' command
 | 3 | Fatal error (e.g. missing model weights or dependencies). |
 
 #### `results.csv` Columns
-The 19-column CSV schema is:
+The 20-column CSV schema is:
 - `case`, `stem`, `input`: Case identification, sanitised output stem, and input path(s).
 - `status`: `ok`, `failed`, or `skipped`.
 - `score`, `prediction`, `decision_threshold`: Malignancy probability, binary label, and classification threshold.
-- `input_kind`, `normalized`, `localized`, `dual_crop`: Detected input kind and processing flags.
+- `input_kind`, `normalized`, `localized`, `dual_crop`, `lr_merge`: Detected input kind and processing flags.
 - `device`, `elapsed_s`, `input_hash`: Compute device, runtime in seconds, and SHA-256 content hash.
 - `segmentation_path`, `attention_grid_path`, `attention_slices_dir`: Relative output paths for mask and PNG attention artefacts.
 - `warnings`, `error`: Diagnostics and per-case warning/error messages.

@@ -848,3 +848,127 @@ class TestShiftedDualCropApproach1a:
         assert attn.shape == (2, 8, 8, 4)
         assert net.RECORD_ON is False
 
+    def test_merge_lr_attention_flips_axis1_averages_and_rescales(self):
+        # (L=2, H=4, W=3, S=2): ori has peak at h=0, mir has peak at h=3 (which flips back to h=0!)
+        ori = np.zeros((2, 4, 3, 2), dtype=np.int16)
+        mir = np.zeros((2, 4, 3, 2), dtype=np.int16)
+        ori[:, 0, 1, 0] = 800
+        mir[:, 3, 1, 0] = 600  # flipped back -> h=0
+        ori[:, 1, 2, 1] = 200
+        merged = api._merge_lr_attention(ori, mir)
+        assert merged.dtype == np.int16
+        assert merged.shape == (2, 4, 3, 2)
+        # h=0 average is 700 -> rescaled to 1000; h=1 average is 100 -> rescaled to round(100/700*1000)=143
+        assert int(merged[0, 0, 1, 0]) == 1000
+        assert int(merged[0, 1, 2, 1]) == 143
+        assert int(merged[0, 3, 1, 0]) == 0
+        # All-zero guard
+        zeros = api._merge_lr_attention(np.zeros((2, 4, 3, 2), dtype=np.int16), np.zeros((2, 4, 3, 2), dtype=np.int16))
+        assert zeros.dtype == np.int16 and int(zeros.max()) == 0
+
+    def test_forward_lr_merge_original_and_d1(self, monkeypatch):
+        """Verify lr_merge=True works for both Original (2 passes) and D1 (2 score + 4 shifted passes)."""
+        class _FakeTensor:
+            def __init__(self, is_mir=False):
+                self.shape = (1, 1, 320, 320, 3)
+                self.is_mir = is_mir
+
+        class _FakeTorch:
+            class _NoGrad:
+                def __enter__(self):
+                    return None
+                def __exit__(self, *args):
+                    return False
+
+            @staticmethod
+            def no_grad():
+                return _FakeTorch._NoGrad()
+
+            @staticmethod
+            def flip(x, dims):
+                assert dims == [2]
+                return _FakeTensor(is_mir=True)
+
+        monkeypatch.setitem(sys.modules, "torch", _FakeTorch)
+
+        shift_calls = []
+
+        class _FakeAttnCls:
+            @staticmethod
+            def shift_inplane_replicate(x, dy, dx):
+                shift_calls.append((x.is_mir, dy, dx))
+                return ("shifted", dy, dx, x)
+
+        lstm_mod = types.ModuleType("rAIdiologist.config.network.lstm_rater")
+        lstm_mod.TransformerEncoderLayerWithAttn = _FakeAttnCls
+        monkeypatch.setitem(sys.modules, "rAIdiologist", types.ModuleType("rAIdiologist"))
+        monkeypatch.setitem(sys.modules, "rAIdiologist.config", types.ModuleType("rAIdiologist.config"))
+        monkeypatch.setitem(sys.modules, "rAIdiologist.config.network", types.ModuleType("rAIdiologist.config.network"))
+        monkeypatch.setitem(sys.modules, "rAIdiologist.config.network.lstm_rater", lstm_mod)
+
+        def _make_attn(is_mir):
+            a = np.zeros((2, 4, 3, 2), dtype=np.int16)
+            if is_mir:
+                a[:, 3, 1, 0] = 1000  # aligns to h=0 after flip-back
+            else:
+                a[:, 0, 1, 0] = 1000
+            return a
+
+        monkeypatch.setattr(api, "_attention_volume", lambda pb, in_t, grid: _make_attn(bool(in_t.is_mir)))
+        monkeypatch.setattr(
+            api,
+            "_shifted_attention_volume",
+            lambda pbs, in_t, grid, cnn_stride=32: _make_attn(bool(in_t.is_mir)),
+        )
+
+        class _FakeNet:
+            _grid_size = (8, 8)
+
+            def __init__(self, mode):
+                self._dual_crop_mode = mode
+                self.RECORD_ON = False
+                self.calls = []
+                self._pb = []
+
+            def clean_playback(self):
+                self._pb.clear()
+
+            def get_playback(self):
+                return list(self._pb)
+
+            def __call__(self, x):
+                self.calls.append((x, self.RECORD_ON))
+                if self.RECORD_ON:
+                    self._pb.append(("pb", x))
+                is_mir = getattr(x, "is_mir", False)
+                return np.array([3.0, 0.4, 2.0]) if is_mir else np.array([1.0, 0.2, 0.0])
+
+        # 1. Original + lr_merge=True (2 passes total)
+        net_ori = _FakeNet("off")
+        out_ori, attn_ori = api._forward(net_ori, _FakeTensor(), with_attention=True, lr_merge=True)
+        assert len(net_ori.calls) == 2
+        assert np.allclose(out_ori, np.array([2.0, 0.3, 1.0]))
+        assert int(attn_ori[0, 0, 1, 0]) == 1000
+        assert int(attn_ori[0, 3, 1, 0]) == 0
+
+        # 2. D1 + lr_merge=True (2 unshifted score passes + 4 shifted Exact-RF passes = 6 passes total)
+        shift_calls.clear()
+        net_d1 = _FakeNet("shifted_16px")
+        out_d1, attn_d1 = api._forward(net_d1, _FakeTensor(), with_attention=True, lr_merge=True)
+        assert len(net_d1.calls) == 6
+        assert len(shift_calls) == 4
+        # Unshifted score passes match Original + lr_merge identically (Approach 1a zero shift drift!)
+        assert np.allclose(out_d1, out_ori)
+        assert int(attn_d1[0, 0, 1, 0]) == 1000
+        assert int(attn_d1[0, 3, 1, 0]) == 0
+
+        # 3. with_attention=False + lr_merge=True on D1 runs only the 2 score passes
+        shift_calls.clear()
+        net_d1_noattn = _FakeNet("shifted_16px")
+        out_noattn, attn_noattn = api._forward(net_d1_noattn, _FakeTensor(), with_attention=False, lr_merge=True)
+        assert len(net_d1_noattn.calls) == 2
+        assert len(shift_calls) == 0
+        assert attn_noattn is None
+        assert np.allclose(out_noattn, out_ori)
+
+

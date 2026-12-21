@@ -750,6 +750,8 @@ def _result_card(res) -> str:
         badges.append('<span class="npc-badge borderline">Borderline (40–60%)</span>')
     if getattr(res, "dual_crop", False):
         badges.append('<span class="npc-badge dual" title="Approach 1a: locked (0,0) score + 2-pass ±16 px replicate-padded Exact-RF attention">D1 ±16 px RF</span>')
+    if getattr(res, "lr_merge", False):
+        badges.append('<span class="npc-badge dual" title="Patient left-right mirror merge (symmetric TTA): averaged original & mirrored logits and flip-aligned attention maps">L↔R Merge</span>')
 
     return (
         '<div class="npc-card"><div class="npc-card-head"><div>'
@@ -1211,7 +1213,7 @@ def _batch_csv(outcomes: List[CaseOutcome]) -> bytes:
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["index", "file", "case_id", "p_malignant_pct", "decision", "lesion_volume_cm3",
-                     "input_kind", "normalized", "dual_crop", "status", "error"])
+                     "input_kind", "normalized", "dual_crop", "lr_merge", "status", "error"])
     for i, oc in enumerate(outcomes, start=1):
         r = oc.result
         if r is not None:
@@ -1221,10 +1223,11 @@ def _batch_csv(outcomes: List[CaseOutcome]) -> bytes:
                 f"{vol:.2f}" if vol is not None else "",
                 r.input_kind, "yes" if r.normalized else "no",
                 "yes" if getattr(r, "dual_crop", False) else "no",
+                "yes" if getattr(r, "lr_merge", False) else "no",
                 "ok", "",
             ])
         else:
-            writer.writerow([i, oc.name, "", "", "", "", "", "", "", "failed", oc.error or ""])
+            writer.writerow([i, oc.name, "", "", "", "", "", "", "", "", "failed", oc.error or ""])
     return buf.getvalue().encode("utf-8")
 
 
@@ -2164,6 +2167,15 @@ def main() -> None:
                             "Exact-RF passes to close the 64 px midline gap (~3x discriminator time, zero extra VRAM)."
                         ),
                     )
+                    lr_merge = st.checkbox(
+                        "L↔R mirror merge (symmetric TTA)",
+                        value=False,
+                        help=(
+                            "Runs both original and patient left-right mirrored orientations, averages logits, "
+                            "and merges flip-aligned attention maps to reduce laterality bias and airway false "
+                            "positives. Works with both Original and D1 (~2x discriminator time, zero extra VRAM)."
+                        ),
+                    )
             with opt_r:
                 run = st.button(
                     "Run inference",
@@ -2181,6 +2193,7 @@ def main() -> None:
                 "normalize": normalize,
                 "localize": localize,
                 "dual_crop": dual_crop,
+                "lr_merge": lr_merge,
                 "all_series": all_series,
                 "include_non_t2w": include_non_t2w,
                 "series_uid": series_uid,
@@ -2196,6 +2209,7 @@ def main() -> None:
                 normalize=params["normalize"],
                 localize=params["localize"],
                 rai_dual_crop_inference=params["dual_crop"],
+                lr_merge=params.get("lr_merge", False),
                 all_series=params["all_series"],
                 include_non_t2w_fs=params["include_non_t2w"],
                 with_attention=True,
@@ -2241,7 +2255,10 @@ def main() -> None:
         st.stop()
 
     res = oc.result
-    rid = f"{res.input_hash}:dual={int(res.dual_crop)}:norm={res.normalized}:seg={res.segmentation is not None}"
+    rid = (
+        f"{res.input_hash}:dual={int(res.dual_crop)}"
+        f":lr={int(getattr(res, 'lr_merge', False))}:norm={res.normalized}:seg={res.segmentation is not None}"
+    )
 
     for w in res.warnings:
         st.warning(w)

@@ -577,3 +577,34 @@ class TestPacsHelpers:
         assert "pacs_source" not in fake_state
         assert pulled_dir not in cleanup.dirs
         assert not pulled_dir.exists()
+
+    def test_result_card_and_batch_csv_include_lr_merge(self):
+        from inference_api import CaseOutcome, InferenceResult
+
+        res_ori_lr = InferenceResult(
+            case_id="CASE_LR", score=0.72, decision=True, device="cpu", input_kind="nifti",
+            normalized=True, raw_outputs=[0.94, 0.5, 0.8], elapsed_s=1.2, input_hash="h1",
+            dual_crop=False, lr_merge=True,
+        )
+        card_html = app_streamlit._result_card(res_ori_lr)
+        assert "L↔R Merge" in card_html
+        assert "D1 ±16 px RF" not in card_html
+
+        res_d1_lr = InferenceResult(
+            case_id="CASE_D1_LR", score=0.72, decision=True, device="cpu", input_kind="nifti",
+            normalized=True, raw_outputs=[0.94, 0.5, 0.8], elapsed_s=3.4, input_hash="h2",
+            dual_crop=True, lr_merge=True,
+        )
+        card_d1_html = app_streamlit._result_card(res_d1_lr)
+        assert "D1 ±16 px RF" in card_d1_html
+        assert "L↔R Merge" in card_d1_html
+
+        csv_text = app_streamlit._batch_csv([
+            CaseOutcome(name="a.nii.gz", result=res_ori_lr),
+            CaseOutcome(name="b.nii.gz", result=res_d1_lr),
+        ]).decode("utf-8")
+        lines = [ln.strip() for ln in csv_text.splitlines() if ln.strip()]
+        assert "lr_merge" in lines[0].split(",")
+        assert ",no,yes,ok," in lines[1]
+        assert ",yes,yes,ok," in lines[2]
+

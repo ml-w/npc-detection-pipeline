@@ -23,7 +23,7 @@ def _fmt_score(p: float) -> str:
     return f"{p:.1%}"
 
 
-def predict(files, normalize, progress=gr.Progress()):
+def predict(files, normalize, lr_merge=False, progress=gr.Progress()):
     if not files:
         raise gr.Error("Please upload a NIfTI file or a DICOM series (files, folder or .zip).")
     paths = [f if isinstance(f, str) else f.name for f in files]
@@ -31,6 +31,7 @@ def predict(files, normalize, progress=gr.Progress()):
         outcomes = run_inference_batch(
             paths,
             normalize=normalize,
+            lr_merge=bool(lr_merge),
             all_series=True,
             with_attention=False,
             progress=lambda frac, msg: progress(frac, desc=msg),
@@ -68,9 +69,13 @@ def build() -> gr.Blocks:
             label="NIfTI intensity normalisation (DICOM is always converted & normalised)",
             value=True,
         )
+        lr_merge = gr.Checkbox(
+            label="L↔R mirror merge (symmetric TTA)",
+            value=False,
+        )
         btn = gr.Button("Run", variant="primary")
         results = gr.Dataframe(headers=["Case", "Result", "Score", "Details"], label="Inference Results")
-        btn.click(predict, [files, normalize], [results])
+        btn.click(predict, [files, normalize, lr_merge], [results])
     return demo
 
 
