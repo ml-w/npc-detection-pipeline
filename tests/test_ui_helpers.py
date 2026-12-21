@@ -1,4 +1,5 @@
 """Unit and headless smoke tests for Streamlit UI helpers and results viewer utilities."""
+import ast
 import inspect
 import io
 import re
@@ -388,6 +389,96 @@ class TestPacsViewerComponent:
 
         assert calls["register"] == ("rid_123", res)
         assert calls["render"] == (fake_manifest, "light", 760, "pacs_rid_123")
+
+    def test_attention_display_option_collapsed_by_default_in_pacs_viewer(self):
+        html_path = UI_DIR / "pacs_viewer" / "index.html"
+        html_text = html_path.read_text(encoding="utf-8")
+
+        assert "http://" not in html_text
+        assert "https://" not in html_text
+
+        match = re.search(
+            r'(<details\b[^>]*id="attn-display-details"[^>]*>)([\s\S]*?)</details>',
+            html_text,
+        )
+        assert match is not None, "Expected <details id=\"attn-display-details\"> element"
+        open_tag, body = match.group(1), match.group(2)
+        assert "ctrl-collapsible" in open_tag
+        assert re.search(r"\bopen\b", open_tag) is None, "Attention Display Option must be collapsed by default"
+
+        summary_match = re.search(r"<summary\b[^>]*>([\s\S]*?)</summary>", body)
+        assert summary_match is not None, "Expected <summary> inside attn-display-details"
+        summary_html = summary_match.group(1)
+        assert "Attention Display Option" in summary_html
+        assert 'id="attn-badge"' in summary_html
+
+        assert re.search(r'<input\b[^>]*id="chk-attn"[^>]*\bchecked\b', body) is not None
+        for token in (
+            'data-mode="mean"',
+            'data-mode="max"',
+            'data-mode="head"',
+            'id="head-slider"',
+            'data-cmap="turbo"',
+            'data-cmap="inferno"',
+            'data-cmap="jet"',
+            'id="thr-lo"',
+            'id="thr-hi"',
+            'id="alpha-slider"',
+        ):
+            assert token in body
+
+        script_match = re.search(r"<script>([\s\S]*)</script>", html_text)
+        assert script_match is not None
+        script_text = script_match.group(1)
+        assert re.search(
+            r'attnDisplayDetails\.addEventListener\(\s*"toggle"[\s\S]*?scheduleHeightSync\(\)',
+            script_text,
+        ) is not None
+        assert 'el.attnBadge.textContent = state.showAttn && manifest.hasAttention ? modeLabel : "Off";' in script_text
+
+    def test_legacy_viewer_wraps_attention_controls_in_collapsed_expander(self):
+        src = inspect.getsource(app_streamlit._render_legacy_viewer)
+        assert 'st.markdown("**Attention overlay**")' not in src
+
+        tree = ast.parse(src)
+        matched_with = None
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.With):
+                continue
+            for item in node.items:
+                expr = item.context_expr
+                if (
+                    isinstance(expr, ast.Call)
+                    and isinstance(expr.func, ast.Attribute)
+                    and expr.func.attr == "expander"
+                    and isinstance(expr.func.value, ast.Name)
+                    and expr.func.value.id == "st"
+                    and expr.args
+                    and isinstance(expr.args[0], ast.Constant)
+                    and expr.args[0].value == "Attention Display Option"
+                    and any(
+                        kw.arg == "expanded"
+                        and isinstance(kw.value, ast.Constant)
+                        and kw.value.value is False
+                        for kw in expr.keywords
+                    )
+                ):
+                    matched_with = node
+                    break
+            if matched_with is not None:
+                break
+
+        assert matched_with is not None, 'Expected st.expander("Attention Display Option", expanded=False)'
+        block_src = ast.unparse(matched_with)
+        assert "Show attention overlay" in block_src
+        assert "value=True" in block_src
+        assert "Attention layers" in block_src
+        assert "Attention threshold (0-255)" in block_src
+        assert "(40, 255)" in block_src
+        assert "Attention opacity" in block_src
+        assert "0.5" in block_src
+        assert "Tumour outline" not in block_src
+        assert "Image window (percentile)" not in block_src
 
 
 # --------------------------------------------------------------------------------------------------

@@ -498,6 +498,53 @@
     justify-content: space-between;
   }
 
+  .ctrl-collapsible > summary.ctrl-summary {
+    list-style: none;
+    cursor: pointer;
+    user-select: none;
+    margin-bottom: 0;
+  }
+
+  .ctrl-collapsible > summary.ctrl-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .ctrl-collapsible > summary.ctrl-summary:focus-visible {
+    outline: 1.5px solid var(--accent-ink);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  .ctrl-collapsible[open] > summary.ctrl-summary {
+    margin-bottom: 8px;
+  }
+
+  .ctrl-summary-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .ctrl-chevron {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-right: 1.75px solid var(--muted);
+    border-bottom: 1.75px solid var(--muted);
+    transform: rotate(-45deg);
+    transition: transform 0.15s ease, border-color 0.15s ease;
+    margin-right: 2px;
+    flex-shrink: 0;
+  }
+
+  .ctrl-collapsible > summary.ctrl-summary:hover .ctrl-chevron {
+    border-color: var(--ink);
+  }
+
+  .ctrl-collapsible[open] > summary.ctrl-summary .ctrl-chevron {
+    transform: rotate(45deg);
+  }
+
   .ctrl-row {
     margin-bottom: 8px;
   }
@@ -723,58 +770,63 @@
 
     <!-- Right Column: Clinical Controls -->
     <aside class="ctrl-panel">
-      <div class="ctrl-section">
-        <div class="ctrl-title">
-          <span>Attention Overlay</span>
+      <details class="ctrl-section ctrl-collapsible" id="attn-display-details">
+        <summary class="ctrl-title ctrl-summary">
+          <span class="ctrl-summary-left">
+            <span class="ctrl-chevron" aria-hidden="true"></span>
+            <span>Attention Display Option</span>
+          </span>
           <span class="mono" id="attn-badge" style="font-size:11px; color:var(--muted);">Mean</span>
-        </div>
-        <label class="check-row">
-          <input type="checkbox" id="chk-attn" checked />
-          <span>Show attention overlay</span>
-        </label>
+        </summary>
+        <div class="ctrl-collapsible-body">
+          <label class="check-row">
+            <input type="checkbox" id="chk-attn" checked />
+            <span>Show attention overlay</span>
+          </label>
 
-        <div class="ctrl-row">
-          <div class="ctrl-label"><span>Layers</span></div>
-          <div class="seg-control">
-            <button type="button" class="seg-btn active" data-mode="mean">Mean</button>
-            <button type="button" class="seg-btn" data-mode="max">Max</button>
-            <button type="button" class="seg-btn" data-mode="head">Head</button>
+          <div class="ctrl-row">
+            <div class="ctrl-label"><span>Layers</span></div>
+            <div class="seg-control">
+              <button type="button" class="seg-btn active" data-mode="mean">Mean</button>
+              <button type="button" class="seg-btn" data-mode="max">Max</button>
+              <button type="button" class="seg-btn" data-mode="head">Head</button>
+            </div>
+            <div class="inline-input-row hidden" id="head-picker-row">
+              <span style="font-size:11.5px; color:var(--muted);">Head / Layer</span>
+              <input type="range" id="head-slider" min="0" max="0" value="0" style="flex:1;" />
+              <span class="mono" id="head-val" style="font-size:11.5px; min-width:22px; text-align:right;">0</span>
+            </div>
           </div>
-          <div class="inline-input-row hidden" id="head-picker-row">
-            <span style="font-size:11.5px; color:var(--muted);">Head / Layer</span>
-            <input type="range" id="head-slider" min="0" max="0" value="0" style="flex:1;" />
-            <span class="mono" id="head-val" style="font-size:11.5px; min-width:22px; text-align:right;">0</span>
-          </div>
-        </div>
 
-        <div class="ctrl-row">
-          <div class="ctrl-label"><span>Colormap</span></div>
-          <div class="seg-control">
-            <button type="button" class="seg-btn active" data-cmap="turbo">Turbo</button>
-            <button type="button" class="seg-btn" data-cmap="inferno">Inferno</button>
-            <button type="button" class="seg-btn" data-cmap="jet">JET</button>
+          <div class="ctrl-row">
+            <div class="ctrl-label"><span>Colormap</span></div>
+            <div class="seg-control">
+              <button type="button" class="seg-btn active" data-cmap="turbo">Turbo</button>
+              <button type="button" class="seg-btn" data-cmap="inferno">Inferno</button>
+              <button type="button" class="seg-btn" data-cmap="jet">JET</button>
+            </div>
           </div>
-        </div>
 
-        <div class="ctrl-row">
-          <div class="ctrl-label">
-            <span>Threshold range</span>
-            <b class="mono" id="thr-readout">16% – 100%</b>
+          <div class="ctrl-row">
+            <div class="ctrl-label">
+              <span>Threshold range</span>
+              <b class="mono" id="thr-readout">16% – 100%</b>
+            </div>
+            <div class="dual-range">
+              <input type="range" id="thr-lo" min="0" max="99" value="16" aria-label="Lower attention threshold percent" />
+              <input type="range" id="thr-hi" min="1" max="100" value="100" aria-label="Upper attention threshold percent" />
+            </div>
           </div>
-          <div class="dual-range">
-            <input type="range" id="thr-lo" min="0" max="99" value="16" aria-label="Lower attention threshold percent" />
-            <input type="range" id="thr-hi" min="1" max="100" value="100" aria-label="Upper attention threshold percent" />
-          </div>
-        </div>
 
-        <div class="ctrl-row">
-          <div class="ctrl-label">
-            <span>Opacity</span>
-            <b class="mono" id="alpha-readout">50%</b>
+          <div class="ctrl-row">
+            <div class="ctrl-label">
+              <span>Opacity</span>
+              <b class="mono" id="alpha-readout">50%</b>
+            </div>
+            <input type="range" id="alpha-slider" min="0" max="100" value="50" aria-label="Attention opacity percent" />
           </div>
-          <input type="range" id="alpha-slider" min="0" max="100" value="50" aria-label="Attention opacity percent" />
         </div>
-      </div>
+      </details>
 
       <div class="ctrl-section">
         <div class="ctrl-title"><span>Tumour Contour</span></div>
@@ -1029,6 +1081,7 @@
     cbarBar: document.getElementById("cbar-bar"),
     cbarLo: document.getElementById("cbar-lo"),
     cbarHi: document.getElementById("cbar-hi"),
+    attnDisplayDetails: document.getElementById("attn-display-details"),
     chkAttn: document.getElementById("chk-attn"),
     attnBadge: document.getElementById("attn-badge"),
     headPickerRow: document.getElementById("head-picker-row"),
@@ -1618,7 +1671,7 @@
     el.hudOvTr.textContent = state.showAttn && manifest.hasAttention
       ? `${cmapLabel} · ${modeLabel} · ${wlStr}`
       : `MRI Only · ${wlStr}`;
-    el.attnBadge.textContent = modeLabel;
+    el.attnBadge.textContent = state.showAttn && manifest.hasAttention ? modeLabel : "Off";
 
     // Hover pixel readout
     let blHtml = "Hover for value";
@@ -1881,6 +1934,12 @@
   el.nextSliceBtn.addEventListener("click", () => setSlice(state.z + 1));
   el.sliceSlider.addEventListener("input", () => setSlice(Number(el.sliceSlider.value)));
 
+  if (el.attnDisplayDetails) {
+    el.attnDisplayDetails.addEventListener("toggle", () => {
+      scheduleHeightSync();
+    });
+  }
+
   el.chkAttn.addEventListener("change", () => {
     state.showAttn = el.chkAttn.checked;
     setViewMode(state.viewMode);
@@ -1968,6 +2027,7 @@
     if (tag === "INPUT" || tag === "SELECT") {
       if (evt.key !== " ") return;
     }
+    if (tag === "SUMMARY" && evt.key === " ") return;
     switch (evt.key) {
       case "ArrowLeft":
       case "ArrowUp":

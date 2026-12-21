@@ -1265,16 +1265,16 @@ def _render_legacy_viewer(res, rid: str) -> None:
     view_col, ctrl_col = st.columns([3, 1], gap="large")
     with ctrl_col:
         with st.container(border=True):
-            st.markdown("**Attention overlay**")
-            show_attn = st.checkbox("Show attention overlay", value=True)
-            mode = st.radio("Attention layers", ["mean", "max", "single layer"], horizontal=True)
-            layer = int(st.number_input("Layer", 0, n_layers - 1, n_layers - 1, disabled=(mode != "single layer")))
-            thr = st.slider(
-                "Attention threshold (0-255)", 0, 255, (40, 255),
-                help="0-255 = 0-100% of this case's maximum attention, over all slices. Below the lower value "
-                     "is transparent; the colour reaches full red at the upper value.",
-            )
-            alpha = st.slider("Attention opacity", 0.0, 1.0, 0.5, 0.05)
+            with st.expander("Attention Display Option", expanded=False):
+                show_attn = st.checkbox("Show attention overlay", value=True)
+                mode = st.radio("Attention layers", ["mean", "max", "single layer"], horizontal=True)
+                layer = int(st.number_input("Layer", 0, n_layers - 1, n_layers - 1, disabled=(mode != "single layer")))
+                thr = st.slider(
+                    "Attention threshold (0-255)", 0, 255, (40, 255),
+                    help="0-255 = 0-100% of this case's maximum attention, over all slices. Below the lower value "
+                         "is transparent; the colour reaches full red at the upper value.",
+                )
+                alpha = st.slider("Attention opacity", 0.0, 1.0, 0.5, 0.05)
             st.markdown("**Tumour outline**")
             show_seg = st.checkbox("Show tumour outline", value=bool(len(seg_slices)), disabled=not len(seg_slices))
             if seg is None:
