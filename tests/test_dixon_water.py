@@ -101,7 +101,12 @@ def _write_classic_slice(
 
     arr = np.full((rows, cols), pixel_value, dtype=np.uint16)
     ds.PixelData = arr.tobytes()
-    ds.save_as(str(path), enforce_file_format=True)
+    try:
+        ds.save_as(str(path), enforce_file_format=True)
+    except TypeError:
+        ds.is_little_endian = True
+        ds.is_implicit_VR = False
+        ds.save_as(str(path), write_like_original=False)
     return path
 
 
@@ -198,7 +203,12 @@ def _write_enhanced_multiframe_dixon(
 
     ds.PerFrameFunctionalGroupsSequence = Sequence(per_frame_items)
     ds.PixelData = np.stack(frames, axis=0).tobytes()
-    ds.save_as(str(path), enforce_file_format=True)
+    try:
+        ds.save_as(str(path), enforce_file_format=True)
+    except TypeError:
+        ds.is_little_endian = True
+        ds.is_implicit_VR = False
+        ds.save_as(str(path), write_like_original=False)
     return path
 
 

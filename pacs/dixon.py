@@ -778,7 +778,13 @@ def _extract_multiframe_dixon_water(
         out_ds.PixelRepresentation = pixel_repr
         out_ds.PixelData = frame_arr.tobytes()
 
-        out_ds.save_as(str(out_path), enforce_file_format=True)
+        try:
+            out_ds.save_as(str(out_path), enforce_file_format=True)
+        except TypeError:
+            # pydicom 2.x compatibility
+            out_ds.is_little_endian = True
+            out_ds.is_implicit_VR = False
+            out_ds.save_as(str(out_path), write_like_original=False)
         water_files.append(out_path)
 
     return DixonExtractionResult(
