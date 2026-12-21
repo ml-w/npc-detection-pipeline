@@ -60,6 +60,50 @@ def _is_t2w_fs_series(series_desc: str, protocol_name: str) -> bool:
     return bool(_is_t2w_fs(series_desc or "", protocol_name or ""))
 
 
+def _maybe_extract_dixon_water(pull_res: PullResult) -> PullResult:
+    """Extract only Water images when a pulled series contains mixed DIXON contrasts."""
+    if not pull_res.files or pull_res.extracted_contrast:
+        return pull_res
+    try:
+        from pacs.dixon import extract_dixon_water_series
+    except ImportError:
+        return pull_res
+
+    out_dir = Path(pull_res.dicom_dir) / "dixon_water"
+    try:
+        res = extract_dixon_water_series(pull_res.files, out_dir)
+    except Exception as exc:
+        _logger.warning(
+            "DIXON water extraction failed for series %s (%s); keeping original files.",
+            pull_res.series_instance_uid,
+            exc,
+        )
+        return pull_res
+
+    if not res.extracted or not res.files:
+        return pull_res
+
+    _logger.info(
+        "Extracted %d/%d DIXON %s file(s) (contrasts=%s) for series %s",
+        len(res.files),
+        res.total_input_files or len(pull_res.files),
+        res.contrast or "water",
+        res.contrast_counts,
+        pull_res.series_instance_uid,
+    )
+    return PullResult(
+        study_instance_uid=pull_res.study_instance_uid,
+        series_instance_uid=pull_res.series_instance_uid,
+        dicom_dir=out_dir,
+        files=list(res.files),
+        series=pull_res.series,
+        ephemeral=pull_res.ephemeral,
+        extracted_contrast=res.contrast or "water",
+        original_file_count=res.total_input_files or len(pull_res.files),
+        _cleanup_dir=pull_res._cleanup_dir or Path(pull_res.dicom_dir),
+    )
+
+
 def _extract_dcm_push_info(dcm_paths: Sequence[Path]) -> tuple[list[Path], list[str], list[str]]:
     """Validate DICOM paths exist and collect SOPInstanceUIDs and SeriesDescriptions."""
     paths = [Path(p) for p in dcm_paths]
@@ -707,13 +751,15 @@ class DicomWebAdapter(PacsAdapter):
                         out_file = pull_dir / f"im_{idx:05d}.dcm"
                         out_file.write_bytes(payload)
                         files.append(out_file)
-                    return PullResult(
-                        study_instance_uid=study_instance_uid,
-                        series_instance_uid=series_instance_uid,
-                        dicom_dir=pull_dir,
-                        files=files,
-                        series=matched_series,
-                        ephemeral=ephemeral,
+                    return _maybe_extract_dixon_water(
+                        PullResult(
+                            study_instance_uid=study_instance_uid,
+                            series_instance_uid=series_instance_uid,
+                            dicom_dir=pull_dir,
+                            files=files,
+                            series=matched_series,
+                            ephemeral=ephemeral,
+                        )
                     )
                 self._prefer_orthanc_rest = True
 
@@ -742,13 +788,15 @@ class DicomWebAdapter(PacsAdapter):
             if not files:
                 raise PacsError(f"Orthanc archive contained 0 DICOM files for series {series_instance_uid}")
 
-            return PullResult(
-                study_instance_uid=study_instance_uid,
-                series_instance_uid=series_instance_uid,
-                dicom_dir=pull_dir,
-                files=files,
-                series=matched_series,
-                ephemeral=ephemeral,
+            return _maybe_extract_dixon_water(
+                PullResult(
+                    study_instance_uid=study_instance_uid,
+                    series_instance_uid=series_instance_uid,
+                    dicom_dir=pull_dir,
+                    files=files,
+                    series=matched_series,
+                    ephemeral=ephemeral,
+                )
             )
         except Exception:
             if ephemeral:
@@ -1347,13 +1395,15 @@ class DimseAdapter(PacsAdapter):
             if not files:
                 raise PacsError(f"DIMSE retrieve returned 0 instances for series {series_instance_uid}")
 
-            return PullResult(
-                study_instance_uid=study_instance_uid,
-                series_instance_uid=series_instance_uid,
-                dicom_dir=pull_dir,
-                files=files,
-                series=None,
-                ephemeral=ephemeral,
+            return _maybe_extract_dixon_water(
+                PullResult(
+                    study_instance_uid=study_instance_uid,
+                    series_instance_uid=series_instance_uid,
+                    dicom_dir=pull_dir,
+                    files=files,
+                    series=None,
+                    ephemeral=ephemeral,
+                )
             )
         except Exception:
             if ephemeral:
@@ -1501,8 +1551,10 @@ class HybridOrthancAdapter(PacsAdapter):
         *,
         dest_dir: Optional[Path] = None,
     ) -> PullResult:
-        return self._with_fallback(
-            lambda a: a.pull_series(study_instance_uid, series_instance_uid, dest_dir=dest_dir)
+        return _maybe_extract_dixon_water(
+            self._with_fallback(
+                lambda a: a.pull_series(study_instance_uid, series_instance_uid, dest_dir=dest_dir)
+            )
         )
 
     def push_instances(
@@ -1782,13 +1834,15 @@ class MockPacsAdapter(PacsAdapter):
             _write_synthetic_dicom(p, target_study, target_series, idx)
             files.append(p)
 
-        return PullResult(
-            study_instance_uid=study_instance_uid,
-            series_instance_uid=series_instance_uid,
-            dicom_dir=pull_dir,
-            files=files,
-            series=target_series,
-            ephemeral=ephemeral,
+        return _maybe_extract_dixon_water(
+            PullResult(
+                study_instance_uid=study_instance_uid,
+                series_instance_uid=series_instance_uid,
+                dicom_dir=pull_dir,
+                files=files,
+                series=target_series,
+                ephemeral=ephemeral,
+            )
         )
 
     def push_instances(

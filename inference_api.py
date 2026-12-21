@@ -478,20 +478,32 @@ def _stage_dicom(files: Sequence[Path], dest: Path) -> Path:
     return dest
 
 
-_T2_RE = re.compile(r"(?<![a-z0-9])t2(?!\d)", re.IGNORECASE)
+_T2_RE = re.compile(r"(?<![a-z0-9])s?t2(?!\d)", re.IGNORECASE)
 _FAT_SAT_RE = re.compile(r"(?<![a-z])(fs|fat[\s_-]?sat\w*|fat[\s_-]?supp\w*|spir|spair)(?![a-z])", re.IGNORECASE)
 _NEGATED_FAT_SAT_RE = re.compile(r"(?<![a-z])(no|non|without|w/o)[\s_-]*(fs|fat)", re.IGNORECASE)
+_DIXON_RE = re.compile(r"(?<![a-z])(m?dixon(?:xd)?|ideal|flex)(?![a-z])", re.IGNORECASE)
+_DIXON_NON_WATER_RE = re.compile(
+    r"(?<![a-z])(?:fat(?![a-z]|[\s_-]?(?:sat|supp))|ip|in[\s_-]?phase|op|opp|opposed|out[\s_-]?(?:of[\s_-]?)?phase)(?![a-z])"
+    r"|(?<![a-z0-9])f(?![a-z0-9])",
+    re.IGNORECASE,
+)
 
 
 def _is_t2w_fs(*texts: str) -> bool:
-    """True when the texts (SeriesDescription, ProtocolName) name a T2-weighted fat-saturated sequence.
+    """True when the texts (SeriesDescription, ProtocolName) name a T2-weighted fat-saturated or DIXON water sequence.
 
-    T2: a ``T2`` token (``T2_TSE``, ``T2W``, ``ax_t2``); ``T2FLAIR`` also matches T2 but is not fat-sat, so it is not
-    flagged.  Fat-sat: ``FS``, ``fat sat`` / ``fat-saturated``, ``SPIR`` / ``SPAIR``, ``fat suppressed``.  Negated
-    forms (``non-FS``, ``no fat sat``, ``without fat sat``) are rejected.  Case-insensitive.
+    T2: a ``T2`` / ``sT2`` token (``T2_TSE``, ``T2W``, ``ax_t2``, ``sT2_FS_mDIXON_TRA``); ``T2FLAIR`` also matches T2
+    but is not fat-sat, so it is not flagged.  Fat-sat: ``FS``, ``fat sat`` / ``fat-saturated``, ``SPIR`` / ``SPAIR``,
+    ``fat suppressed``.  DIXON water / multi-contrast DIXON: ``DIXON``, ``mDIXON``, ``IDEAL``, ``FLEX`` (excluding
+    explicitly non-water reconstructions such as Fat / ``F``, In-Phase / ``IP``, Out-of-Phase / ``OP`` / ``OPP`` /
+    ``OPPOSED``).  Negated forms (``non-FS``, ``no fat sat``, ``without fat sat``) are rejected.  Case-insensitive.
     """
     text = " ".join(t for t in texts if t)
-    return bool(_T2_RE.search(text) and _FAT_SAT_RE.search(text) and not _NEGATED_FAT_SAT_RE.search(text))
+    if not _T2_RE.search(text) or _NEGATED_FAT_SAT_RE.search(text):
+        return False
+    if _DIXON_RE.search(text):
+        return not bool(_DIXON_NON_WATER_RE.search(text))
+    return bool(_FAT_SAT_RE.search(text))
 
 
 def _read_dicom_series(files: Sequence[Path]) -> "sitk.Image":
@@ -552,7 +564,12 @@ def list_dicom_series(paths: Sequence[Union[str, Path]], scratch: Path) -> List[
         uids = sitk.ImageSeriesReader.GetGDCMSeriesIDs(str(staged))
     except (RuntimeError, OSError) as exc:
         raise InputError(f"No readable DICOM series found: {exc}") from exc
-    for uid in uids:
+    try:
+        from pacs.dixon import extract_dixon_water_series
+    except ImportError:
+        extract_dixon_water_series = None
+
+    for idx, uid in enumerate(uids):
         try:
             names = sitk.ImageSeriesReader.GetGDCMSeriesFileNames(str(staged), uid)
             if not names:
@@ -561,14 +578,26 @@ def list_dicom_series(paths: Sequence[Union[str, Path]], scratch: Path) -> List[
         except (RuntimeError, OSError) as exc:
             logger.warning("Skipping unreadable DICOM series %s: %s", uid, exc)
             continue
+        series_files = [files[int(Path(n).stem)] for n in names]
+        is_t2w_fs = _is_t2w_fs(tags["description"], tags["protocol"])
+        if extract_dixon_water_series is not None:
+            try:
+                dixon_res = extract_dixon_water_series(series_files, scratch / f"dixon_water_{idx}")
+                if dixon_res.extracted and dixon_res.files:
+                    series_files = list(dixon_res.files)
+                    desc_text = " ".join(t for t in (tags["description"], tags["protocol"]) if t)
+                    if _T2_RE.search(desc_text) and not _NEGATED_FAT_SAT_RE.search(desc_text):
+                        is_t2w_fs = True
+            except Exception as exc:
+                logger.debug("DIXON water extraction skipped for series %s: %s", uid, exc)
         series.append(DicomSeries(
             uid=uid,
             description=tags["description"],
             modality=tags["modality"],
             series_number=tags["series_number"],
-            n_files=len(names),
-            files=[files[int(Path(n).stem)] for n in names],
-            is_t2w_fs=_is_t2w_fs(tags["description"], tags["protocol"]),
+            n_files=len(series_files),
+            files=series_files,
+            is_t2w_fs=is_t2w_fs,
         ))
     if not series:
         raise InputError("No readable DICOM series found.")
