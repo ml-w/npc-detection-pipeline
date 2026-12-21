@@ -699,3 +699,35 @@ class TestPacsHelpers:
         assert ",no,yes,ok," in lines[1]
         assert ",yes,yes,ok," in lines[2]
 
+    def test_filter_pacs_series_excludes_single_instance_by_default(self):
+        s_one_int = SimpleNamespace(series_instance_uid="u1", num_instances=1)
+        s_one_str = SimpleNamespace(series_instance_uid="u2", num_instances="1")
+        s_two = SimpleNamespace(series_instance_uid="u3", num_instances=2)
+        s_many = SimpleNamespace(series_instance_uid="u4", num_instances=32)
+        s_zero = SimpleNamespace(series_instance_uid="u5", num_instances=0)
+        s_none = SimpleNamespace(series_instance_uid="u6", num_instances=None)
+        s_missing = SimpleNamespace(series_instance_uid="u7")
+
+        items = [s_one_int, s_one_str, s_two, s_many, s_zero, s_none, s_missing]
+        visible, hidden = app_streamlit._filter_pacs_series(items)
+        assert visible == [s_two, s_many, s_zero, s_none, s_missing]
+        assert hidden == 2
+
+        visible_all, hidden_all = app_streamlit._filter_pacs_series(
+            items, exclude_single_instance=False
+        )
+        assert visible_all == items
+        assert hidden_all == 0
+
+        assert app_streamlit._filter_pacs_series([]) == ([], 0)
+        assert app_streamlit._filter_pacs_series([s_one_int, s_one_str]) == ([], 2)
+
+    def test_pacs_series_ui_has_single_instance_filter_and_dixon_toast(self):
+        src = inspect.getsource(app_streamlit._render_pacs_source)
+        assert "Exclude single-instance series (1 instance)" in src
+        assert "value=True" in src
+        assert 'key="pacs_exclude_single_instance"' in src
+        assert "_filter_pacs_series(" in src
+        assert "extracted_contrast" in src
+        assert "original_file_count" in src
+

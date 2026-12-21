@@ -914,6 +914,37 @@ def _pacs_series_label(s: Any) -> str:
     return f"{label} (T2w-fs)" if getattr(s, "is_t2w_fs", False) else label
 
 
+def _filter_pacs_series(
+    series_list: Sequence[Any],
+    *,
+    exclude_single_instance: bool = True,
+) -> Tuple[List[Any], int]:
+    """Filter PACS series, optionally excluding single-instance (1-instance) series.
+
+    Returns ``(visible_series, hidden_count)``. Keeps multi-instance (``>= 2``),
+    zero, unknown (``None``), or non-numeric ``num_instances`` entries.
+    """
+    all_series = list(series_list or ())
+    if not exclude_single_instance:
+        return all_series, 0
+
+    visible: List[Any] = []
+    hidden = 0
+    for s in all_series:
+        n_inst = getattr(s, "num_instances", None)
+        is_single = False
+        if n_inst is not None:
+            try:
+                is_single = int(n_inst) == 1
+            except (TypeError, ValueError):
+                is_single = False
+        if is_single:
+            hidden += 1
+        else:
+            visible.append(s)
+    return visible, hidden
+
+
 def _pacs_series_tag_preview(
     series_prefix: str = "AI NPC Research",
     *,
@@ -1953,46 +1984,80 @@ def _render_pacs_source() -> dict:
 
             pacs_series = series_cache.get(series_cache_key) or []
             if pacs_series:
-                if not any(getattr(s, "is_t2w_fs", False) for s in pacs_series):
-                    st.warning(
-                        "No series in this study was identified as T2w-fs by description/protocol; "
-                        "the first series is preselected. Please verify below."
-                    )
-                ser_labels = {s.series_instance_uid: _pacs_series_label(s) for s in pacs_series}
-                ser_uids = list(ser_labels.keys())
-                default_ser_idx = next(
-                    (i for i, s in enumerate(pacs_series) if getattr(s, "is_t2w_fs", False)),
-                    0,
+                exclude_single = st.checkbox(
+                    "Exclude single-instance series (1 instance)",
+                    value=True,
+                    key="pacs_exclude_single_instance",
+                    help=(
+                        "Hides 1-instance series such as localizers, scouts, screenshots, or reports. "
+                        "Untick to show single-instance or multi-frame DICOM series."
+                    ),
                 )
-                ser_col, pull_col = st.columns([4, 1.6], vertical_alignment="bottom")
-                with ser_col:
-                    selected_series_uid = st.selectbox(
-                        "Series to pull",
-                        options=ser_uids,
-                        index=default_ser_idx,
-                        format_func=ser_labels.get,
-                        key=f"pacs_series_sel_{series_cache_key}",
+                visible_series, hidden_single = _filter_pacs_series(
+                    pacs_series,
+                    exclude_single_instance=exclude_single,
+                )
+                if hidden_single > 0:
+                    st.caption(f"Hiding {hidden_single} single-instance series (1 instance).")
+                if not visible_series:
+                    st.info(
+                        f"All {len(pacs_series)} series in this study have only 1 instance. "
+                        "Untick 'Exclude single-instance series (1 instance)' to view them."
                     )
-                with pull_col:
-                    pull_clicked = st.button(
-                        "Pull selected series",
-                        key="pacs_pull_btn",
-                        use_container_width=True,
+                else:
+                    if not any(getattr(s, "is_t2w_fs", False) for s in visible_series):
+                        st.warning(
+                            "No series in this study was identified as T2w-fs by description/protocol; "
+                            "the first series is preselected. Please verify below."
+                        )
+                    ser_labels = {s.series_instance_uid: _pacs_series_label(s) for s in visible_series}
+                    ser_uids = list(ser_labels.keys())
+                    default_ser_idx = next(
+                        (i for i, s in enumerate(visible_series) if getattr(s, "is_t2w_fs", False)),
+                        0,
                     )
-                if pull_clicked:
-                    try:
-                        with st.spinner("Pulling DICOM series from PACS..."):
-                            pull_res = create_pacs_client(profile).pull_series(
-                                selected_study_uid,
-                                selected_series_uid,
-                            )
-                        if not getattr(pull_res, "files", None):
-                            st.error("The selected series returned no DICOM files.")
-                        else:
-                            _stage_pacs_pull(pull_res, profile_name)
-                            st.toast(f"Pulled {len(pull_res.files)} DICOM file(s) into ephemeral session storage.")
-                    except Exception as exc:
-                        st.error(f"Failed to pull series from PACS: {exc}")
+                    sel_series_key = f"pacs_series_sel_{series_cache_key}"
+                    if sel_series_key in st.session_state and st.session_state[sel_series_key] not in ser_uids:
+                        del st.session_state[sel_series_key]
+                    ser_col, pull_col = st.columns([4, 1.6], vertical_alignment="bottom")
+                    with ser_col:
+                        selected_series_uid = st.selectbox(
+                            "Series to pull",
+                            options=ser_uids,
+                            index=default_ser_idx,
+                            format_func=ser_labels.get,
+                            key=sel_series_key,
+                        )
+                    with pull_col:
+                        pull_clicked = st.button(
+                            "Pull selected series",
+                            key="pacs_pull_btn",
+                            use_container_width=True,
+                        )
+                    if pull_clicked:
+                        try:
+                            with st.spinner("Pulling DICOM series from PACS..."):
+                                pull_res = create_pacs_client(profile).pull_series(
+                                    selected_study_uid,
+                                    selected_series_uid,
+                                )
+                            if not getattr(pull_res, "files", None):
+                                st.error("The selected series returned no DICOM files.")
+                            else:
+                                _stage_pacs_pull(pull_res, profile_name)
+                                extracted_contrast = getattr(pull_res, "extracted_contrast", "")
+                                if extracted_contrast:
+                                    orig_count = getattr(pull_res, "original_file_count", len(pull_res.files))
+                                    st.toast(
+                                        f"Pulled & extracted {len(pull_res.files)} DIXON {extracted_contrast} "
+                                        f"file(s) (from {orig_count} instance(s))."
+                                    )
+                                else:
+                                    st.toast(
+                                        f"Pulled {len(pull_res.files)} DICOM file(s) into ephemeral session storage."
+                                    )
+                        except Exception as exc:
+                            st.error(f"Failed to pull series from PACS: {exc}")
             else:
                 st.info("No series found for the selected study.")
 
