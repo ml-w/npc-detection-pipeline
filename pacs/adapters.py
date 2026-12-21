@@ -1714,7 +1714,12 @@ def _write_synthetic_dicom(
     arr = np.full((rows, cols), 100 + slice_idx * 25, dtype=np.uint16)
     arr[4:12, 4:12] = 350 + slice_idx * 25
     ds.PixelData = arr.tobytes()
-    ds.save_as(str(dest_path), enforce_file_format=True)
+    try:
+        ds.save_as(str(dest_path), enforce_file_format=True)
+    except TypeError:
+        ds.is_little_endian = True
+        ds.is_implicit_VR = False
+        ds.save_as(str(dest_path), write_like_original=False)
 
 
 class MockPacsAdapter(PacsAdapter):
