@@ -8,6 +8,7 @@ or plotting dependencies (no ``torch``, ``torchvision``, ``matplotlib``,
 
 from __future__ import annotations
 
+import collections
 import datetime
 import html
 import importlib.resources
@@ -606,6 +607,283 @@ def make_attention_grid(
     )
 
 
+def _largest_connected_component_3d_numpy(mask: np.ndarray) -> np.ndarray:
+    """Return a boolean mask of the largest 6-connected 3D component (pure NumPy BFS)."""
+    fg = np.asarray(mask, dtype=bool)
+    if not np.any(fg):
+        return np.zeros(fg.shape, dtype=bool)
+
+    shape = fg.shape
+    visited = np.zeros(shape, dtype=bool)
+    best_coords: List[Tuple[int, int, int]] = []
+    neighbors = (
+        (-1, 0, 0),
+        (1, 0, 0),
+        (0, -1, 0),
+        (0, 1, 0),
+        (0, 0, -1),
+        (0, 0, 1),
+    )
+
+    xs, ys, zs = np.nonzero(fg)
+    sx, sy, sz = shape
+    for x0, y0, z0 in zip(xs.tolist(), ys.tolist(), zs.tolist()):
+        if visited[x0, y0, z0]:
+            continue
+        visited[x0, y0, z0] = True
+        queue: collections.deque[Tuple[int, int, int]] = collections.deque([(x0, y0, z0)])
+        comp: List[Tuple[int, int, int]] = []
+        while queue:
+            cx, cy, cz = queue.popleft()
+            comp.append((cx, cy, cz))
+            for dx, dy, dz in neighbors:
+                nx, ny, nz = cx + dx, cy + dy, cz + dz
+                if 0 <= nx < sx and 0 <= ny < sy and 0 <= nz < sz:
+                    if fg[nx, ny, nz] and not visited[nx, ny, nz]:
+                        visited[nx, ny, nz] = True
+                        queue.append((nx, ny, nz))
+        if len(comp) > len(best_coords):
+            best_coords = comp
+
+    out = np.zeros(shape, dtype=bool)
+    if best_coords:
+        idx = np.asarray(best_coords, dtype=np.intp)
+        out[idx[:, 0], idx[:, 1], idx[:, 2]] = True
+    return out
+
+
+def _largest_connected_component_3d(mask: np.ndarray, *, use_sitk: bool = True) -> np.ndarray:
+    """Extract the largest 6-connected 3D component from a binary mask.
+
+    Uses SimpleITK when ``use_sitk=True`` and SimpleITK is available, with a
+    deterministic pure-NumPy 3D BFS fallback.
+    """
+    fg = np.asarray(mask, dtype=bool)
+    if fg.ndim != 3:
+        raise ValueError(f"Expected 3D mask, got shape {fg.shape}")
+    if not np.any(fg):
+        return np.zeros(fg.shape, dtype=bool)
+
+    if use_sitk:
+        try:
+            # SimpleITK ConnectedComponent preserves voxel connectivity regardless of axis order.
+            seg_img = sitk.GetImageFromArray(np.ascontiguousarray(fg.astype(np.uint8)))
+            cc_img = sitk.ConnectedComponent(seg_img, False)
+            stats = sitk.LabelShapeStatisticsImageFilter()
+            stats.Execute(cc_img)
+            labels = list(stats.GetLabels())
+            if not labels:
+                return np.zeros(fg.shape, dtype=bool)
+            best_label = max(labels, key=lambda lbl: (int(stats.GetNumberOfPixels(lbl)), -int(lbl)))
+            cc_arr = sitk.GetArrayFromImage(cc_img)
+            return cc_arr == best_label
+        except Exception as exc:
+            logger.debug("SimpleITK connected-component failed, using NumPy BFS fallback: %s", exc)
+
+    return _largest_connected_component_3d_numpy(fg)
+
+
+def select_top_attention_slices(
+    attention: np.ndarray,
+    segmentation: Optional[np.ndarray] = None,
+    n: int = 3,
+    reduce: str = "mean",
+) -> Tuple[List[int], Dict[str, Any]]:
+    """Select the top-``n`` highest-attention slice indices in ascending spatial order.
+
+    Args:
+        attention: Attention array of shape ``(L, H, W, S)`` or ``(H, W, S)``.
+        segmentation: Optional 3D segmentation mask of shape ``(H, W, S)``.
+            When non-empty, only slices intersecting the largest 3D connected
+            component (primary tumour) are ranked, by mean attention inside the
+            primary tumour mask on each slice (tie-break: max attention, index).
+            When absent or empty, all slices are ranked by peak (max) attention
+            across the full slice (tie-break: mean attention, index).
+        n: Maximum number of slice indices to return.
+        reduce: Layer reduction mode when ``attention`` is 4D (``"mean"`` or ``"max"``).
+
+    Returns:
+        ``(selected_indices, metadata)`` where ``selected_indices`` is sorted
+        ascending in slice index order.
+    """
+    attn_arr = np.nan_to_num(np.asarray(attention, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    if attn_arr.ndim == 4:
+        if reduce == "mean":
+            attn_3d = attn_arr.mean(axis=0, dtype=np.float32)
+        elif reduce == "max":
+            attn_3d = attn_arr.max(axis=0).astype(np.float32)
+        else:
+            raise ValueError(f"Unknown reduce mode '{reduce}'. Choose from ('mean', 'max').")
+    elif attn_arr.ndim == 3:
+        attn_3d = attn_arr
+    else:
+        raise ValueError(f"Expected 3D (H,W,S) or 4D (L,H,W,S) attention, got shape {attn_arr.shape}")
+
+    n_total = int(attn_3d.shape[-1])
+    if n_total == 0 or n <= 0:
+        has_seg = segmentation is not None and bool(np.any(np.asarray(segmentation) > 0))
+        return [], {
+            "mode": "primary_tumour_attention" if has_seg else "global_attention",
+            "n_seg_slices": 0,
+            "n_primary_slices": 0,
+            "n_total_slices": n_total,
+            "primary_mask": None,
+            "scores": {},
+        }
+
+    if segmentation is not None:
+        seg_arr = np.asarray(segmentation)
+        if seg_arr.shape != attn_3d.shape:
+            raise ValueError(
+                f"segmentation shape {seg_arr.shape} must match attention spatial shape {attn_3d.shape}"
+            )
+        seg_bool = seg_arr > 0
+        n_seg_slices = int(np.count_nonzero(seg_bool.any(axis=(0, 1))))
+        if n_seg_slices > 0:
+            primary_mask = _largest_connected_component_3d(seg_bool)
+            candidates = [k for k in range(n_total) if bool(primary_mask[:, :, k].any())]
+            scores: Dict[int, Dict[str, float]] = {}
+            ranked_items: List[Tuple[float, float, int]] = []
+            for k in candidates:
+                vals = attn_3d[:, :, k][primary_mask[:, :, k]]
+                mean_score = float(vals.mean())
+                max_score = float(vals.max())
+                scores[k] = {"mean": mean_score, "max": max_score}
+                ranked_items.append((-mean_score, -max_score, k))
+            ranked_items.sort()
+            selected = sorted(item[2] for item in ranked_items[: min(int(n), len(ranked_items))])
+            return selected, {
+                "mode": "primary_tumour_attention",
+                "n_seg_slices": n_seg_slices,
+                "n_primary_slices": len(candidates),
+                "n_total_slices": n_total,
+                "primary_mask": primary_mask,
+                "scores": scores,
+            }
+
+    scores = {}
+    ranked_global: List[Tuple[float, float, int]] = []
+    for k in range(n_total):
+        sl = attn_3d[:, :, k]
+        max_score = float(sl.max())
+        mean_score = float(sl.mean())
+        scores[k] = {"mean": mean_score, "max": max_score}
+        ranked_global.append((-max_score, -mean_score, k))
+    ranked_global.sort()
+    selected = sorted(item[2] for item in ranked_global[: min(int(n), n_total)])
+    return selected, {
+        "mode": "global_attention",
+        "n_seg_slices": 0,
+        "n_primary_slices": 0,
+        "n_total_slices": n_total,
+        "primary_mask": None,
+        "scores": scores,
+    }
+
+
+def draw_attention_selected_grid(
+    volume: np.ndarray,
+    attention: np.ndarray,
+    segmentation: Optional[np.ndarray] = None,
+    *,
+    n: int = 3,
+    reduce: str = "mean",
+    image_setting: Optional[Dict[str, int]] = None,
+    contour_color: Tuple[int, int, int] = (255, 100, 55),
+    contour_alpha: float = 0.8,
+    contour_thickness: int = 1,
+    margins: int = 2,
+    draw_labels: bool = True,
+) -> Tuple[np.ndarray, List[int], Dict[str, Any]]:
+    """Render the top-``n`` highest-attention axial slices in canonical orientation.
+
+    Uses ``axial_view`` (``vol[:, :, k].T[::-1, ::-1]``) and case-wide
+    ``(25, 99)`` percentile windowing so Page 1 aligns directly with Page 2.
+    """
+    cfg = {"max_slice_size": 400, "padding_size": 150, "nrow": 3, "n": 3}
+    if image_setting:
+        cfg.update(image_setting)
+
+    vol = np.asarray(volume, dtype=np.float32)
+    selected_indices, meta = select_top_attention_slices(
+        attention,
+        segmentation=segmentation,
+        n=n,
+        reduce=reduce,
+    )
+    if vol.ndim != 3 or vol.shape[-1] == 0 or not selected_indices:
+        return make_placeholder_image("No slices available"), selected_indices, meta
+
+    lo, hi = window_bounds(vol, pct=(25, 99))
+    denom = float(hi - lo) if hi > lo else 1.0
+    primary_mask: Optional[np.ndarray] = meta.get("primary_mask")
+
+    sample_view = axial_view(vol, selected_indices[0])
+    view_h, view_w = sample_view.shape[:2]
+    y0, y1, x0, x1 = 0, view_h, 0, view_w
+
+    if primary_mask is not None and np.any(primary_mask):
+        union_view = np.ascontiguousarray(primary_mask.any(axis=2).T[::-1, ::-1])
+        ys, xs = np.nonzero(union_view)
+        if ys.size > 0:
+            h_box = int(ys.max() - ys.min()) + 1
+            w_box = int(xs.max() - xs.min()) + 1
+            weight_view = np.ascontiguousarray(primary_mask.sum(axis=2).T[::-1, ::-1])
+            wy, wx = np.nonzero(weight_view)
+            weights = weight_view[wy, wx].astype(np.float64)
+            cy = float((wy * weights).sum() / weights.sum())
+            cx = float((wx * weights).sum() / weights.sum())
+
+            side = min(int(cfg["max_slice_size"]), max(h_box, w_box) + int(cfg["padding_size"]))
+            crop_h = max(1, min(side, view_h))
+            crop_w = max(1, min(side, view_w))
+            y0 = max(0, min(view_h - crop_h, int(round(cy - crop_h / 2.0))))
+            x0 = max(0, min(view_w - crop_w, int(round(cx - crop_w / 2.0))))
+            y1 = y0 + crop_h
+            x1 = x0 + crop_w
+
+    col = np.asarray(contour_color, dtype=np.float32)
+    tiles: List[np.ndarray] = []
+    for k in selected_indices:
+        bg = axial_view(vol, k).astype(np.float32)
+        bg = np.nan_to_num(bg, nan=lo, posinf=hi, neginf=lo)
+        base = np.clip((bg - lo) / denom * 255.0, 0.0, 255.0).astype(np.uint8)
+        tile_gray = base[y0:y1, x0:x1]
+        rgb = np.repeat(tile_gray[..., None], 3, axis=2).astype(np.float32)
+
+        if primary_mask is not None:
+            seg_crop = axial_view(primary_mask, k)[y0:y1, x0:x1]
+            cmask = contour_mask(seg_crop)
+            if contour_thickness > 1 and np.any(cmask):
+                cmask = _dilate_mask(cmask, contour_thickness - 1)
+            if np.any(cmask):
+                rgb[cmask] = rgb[cmask] * (1.0 - contour_alpha) + col * contour_alpha
+
+        tile_u8 = np.clip(rgb, 0, 255).astype(np.uint8)
+        if draw_labels:
+            pil_tile = PILImage.fromarray(tile_u8)
+            draw = ImageDraw.Draw(pil_tile)
+            label = f"#{k}"
+            draw.text((5, 3), label, fill=(0, 0, 0))
+            draw.text((4, 2), label, fill=(255, 255, 255))
+            tile_u8 = np.asarray(pil_tile, dtype=np.uint8)
+        tiles.append(tile_u8)
+
+    target_n = max(1, int(n))
+    if len(tiles) < target_n:
+        tile_shape = tiles[0].shape
+        tiles.extend(np.zeros(tile_shape, dtype=np.uint8) for _ in range(target_n - len(tiles)))
+
+    grid = make_grid_np(
+        np.stack(tiles, axis=0),
+        nrow=target_n,
+        padding=margins,
+        normalize=False,
+        pad_value=0,
+    )
+    return grid, selected_indices, meta
+
+
 def draw_image_grid(
     img: Optional[Union[sitk.Image, str, Path]],
     seg: Optional[Union[sitk.Image, str, Path]] = None,
@@ -801,6 +1079,8 @@ def classify_case(
     unicode_capable: bool = True,
     n_seg: Optional[int] = None,
     n_total: Optional[int] = None,
+    selection_mode: Optional[str] = None,
+    n_selected: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Build consistent AI classification headline, recommendation, and volume text."""
     is_suspicious = bool(decision) if decision is not None else (float(score) >= threshold)
@@ -830,6 +1110,26 @@ def classify_case(
     else:
         lesion_vol_text = f"0.00 {unit} (no segmented lesion)"
         slice_caption = "Representative axial slices (no segmented lesion detected)"
+
+    if selection_mode == "primary_tumour_attention":
+        k_sel = n_selected if n_selected is not None else 3
+        slice_word = "slice" if k_sel == 1 else "slices"
+        if n_seg is not None and n_total is not None and n_seg > 0:
+            slice_caption = (
+                f"Top {k_sel} highest-attention {slice_word} within primary tumour "
+                f"(spatial order; lesion in {n_seg} of {n_total} slices)"
+            )
+        else:
+            slice_caption = (
+                f"Top {k_sel} highest-attention {slice_word} within primary tumour (spatial order)"
+            )
+    elif selection_mode == "global_attention":
+        k_sel = n_selected if n_selected is not None else 3
+        slice_word = "slice" if k_sel == 1 else "slices"
+        slice_caption = (
+            f"Top {k_sel} highest-attention {slice_word} "
+            f"(spatial order; no segmented lesion detected)"
+        )
 
     return {
         "code": code,
@@ -1060,71 +1360,93 @@ if _HAS_REPORTLAB:
             width, height = self.page_setting["size"]
             frame_w, frame_h = self.page_setting["frame_size"]
             footer_top = 56.0
-            header_h = 136.0
+            header_h = 1.9 * 72.0
             header_y = height - margin - header_h
-            col_gap = 10.0
-            half_w = (frame_w - col_gap) / 2.0
+            header_half_w = frame_w / 2.0
 
-            # Subtle header divider & card background
-            self.saveState()
-            self.setStrokeColor(HexColor("#cbd5e1"))
-            self.setLineWidth(0.75)
-            self.line(margin, header_y - 2.0, width - margin, header_y - 2.0)
-            self.restoreState()
-
+            # Four visible structural frames matching the original layout:
+            # 1) logo_frame (top-left), 2) patient_frame (top-right, seamlessly touching),
+            # 3) body_frame (full-width Page 1 body below header down to footer),
+            # 4) frame_p2 (full-width Page 2 frame above RUO footer).
             self.logo_frame = Frame(
                 margin,
                 header_y,
-                half_w,
+                header_half_w,
                 header_h,
-                showBoundary=0,
-                leftPadding=4,
+                showBoundary=1,
+                leftPadding=6,
                 bottomPadding=4,
-                rightPadding=4,
+                rightPadding=6,
                 topPadding=4,
             )
             self.patient_frame = Frame(
-                margin + half_w + col_gap,
+                margin + header_half_w,
                 header_y,
-                half_w,
+                header_half_w,
                 header_h,
-                showBoundary=0,
-                leftPadding=4,
+                showBoundary=1,
+                leftPadding=6,
                 bottomPadding=4,
-                rightPadding=4,
+                rightPadding=6,
                 topPadding=4,
             )
+            self.body_frame = Frame(
+                margin,
+                footer_top,
+                frame_w,
+                header_y - footer_top,
+                showBoundary=1,
+                leftPadding=6,
+                bottomPadding=6,
+                rightPadding=6,
+                topPadding=6,
+            )
+            self.body_frame.drawBoundary(self)
 
-            bottom_h = 266.0
-            middle_y = footer_top + bottom_h + 6.0
-            middle_h = max(120.0, header_y - 4.0 - middle_y)
+            # Non-overlapping internal layout frames (showBoundary=0) inside body_frame.
+            inner_pad = 6.0
+            inner_x = margin + inner_pad
+            inner_w = frame_w - 2.0 * inner_pad
+            inner_bottom = footer_top + inner_pad
+            inner_top = header_y - inner_pad
+            col_gap = 8.0
+            col_w = (inner_w - col_gap) / 2.0
+            bottom_h = 264.0
+            middle_y = inner_bottom + bottom_h + 6.0
+            middle_h = max(120.0, inner_top - middle_y)
+
+            self.saveState()
+            self.setStrokeColor(HexColor("#cbd5e1"))
+            self.setLineWidth(0.75)
+            self.line(inner_x, middle_y - 3.0, inner_x + inner_w, middle_y - 3.0)
+            self.restoreState()
 
             self.frame = Frame(
-                margin,
+                inner_x,
                 middle_y,
-                frame_w,
+                inner_w,
                 middle_h,
                 showBoundary=0,
-                leftPadding=4,
-                bottomPadding=4,
-                rightPadding=4,
-                topPadding=4,
+                leftPadding=2,
+                bottomPadding=2,
+                rightPadding=2,
+                topPadding=2,
             )
             self.impression_frame = Frame(
-                margin,
-                footer_top,
-                half_w,
+                inner_x,
+                inner_bottom,
+                col_w,
                 bottom_h,
                 showBoundary=0,
-                leftPadding=4,
-                bottomPadding=4,
-                rightPadding=4,
-                topPadding=4,
+                leftPadding=2,
+                bottomPadding=2,
+                rightPadding=2,
+                topPadding=2,
             )
             self.table_frame = Frame(
-                margin + half_w + col_gap,
-                footer_top,
-                half_w,
+                inner_x + col_w + col_gap,
+                inner_bottom,
+                col_w,
                 bottom_h,
                 showBoundary=0,
                 leftPadding=0,
@@ -1137,11 +1459,11 @@ if _HAS_REPORTLAB:
                 footer_top,
                 frame_w,
                 height - margin - footer_top,
-                showBoundary=0,
-                leftPadding=4,
-                bottomPadding=4,
-                rightPadding=4,
-                topPadding=4,
+                showBoundary=1,
+                leftPadding=6,
+                bottomPadding=6,
+                rightPadding=6,
+                topPadding=6,
             )
 
             logo_flowables: List[Flowable] = []
@@ -1150,7 +1472,7 @@ if _HAS_REPORTLAB:
                 try:
                     with PILImage.open(io.BytesIO(logo_bytes)) as pil_logo:
                         lw, lh = pil_logo.size
-                    disp_w, disp_h = fit_image_size(lw, lh, half_w - 20.0, 48.0)
+                    disp_w, disp_h = fit_image_size(lw, lh, header_half_w - 20.0, 48.0)
                     img_obj = Image(io.BytesIO(logo_bytes), width=disp_w, height=disp_h)
                     img_obj.hAlign = "CENTER"
                     logo_flowables.append(img_obj)
@@ -1224,8 +1546,8 @@ if _HAS_REPORTLAB:
                 ]
                 for k, v in items
             ]
-            col_w = self.patient_frame._width - 8.0
-            meta_table = Table(rows, colWidths=[66.0, max(100.0, col_w - 66.0)])
+            col_w = self.patient_frame._width - 12.0
+            meta_table = Table(rows, colWidths=[64.0, max(100.0, col_w - 64.0)])
             meta_table.setStyle(
                 TableStyle(
                     [
@@ -1253,19 +1575,66 @@ if _HAS_REPORTLAB:
 
             img_obj = d.get("image")
             seg_obj = d.get("segment")
-            try:
-                im_res = draw_image_grid(
-                    img_obj,
-                    seg_obj,
-                    return_num_seg=True,
-                    image_setting=self.image_setting,
-                    is_suspicious=bool(self.diagnosis_overall),
-                )
-                im, sn = im_res if isinstance(im_res, tuple) else (im_res, (0, 0))
-            except Exception as exc:
-                logger.error("Image draw failed: %s", exc)
-                im = make_placeholder_image("MRI preview unavailable")
-                sn = (0, 0)
+            volume = d.get("volume")
+            attention = d.get("attention")
+            seg_3d = d.get("segmentation")
+            selection_mode: Optional[str] = None
+            n_selected: Optional[int] = None
+
+            use_attention_selection = False
+            if volume is not None and attention is not None:
+                try:
+                    vol_arr = np.asarray(volume)
+                    attn_arr = np.asarray(attention)
+                    if vol_arr.ndim == 3 and vol_arr.shape[-1] > 0:
+                        if (attn_arr.ndim == 4 and attn_arr.shape[1:] == vol_arr.shape) or (
+                            attn_arr.ndim == 3 and attn_arr.shape == vol_arr.shape
+                        ):
+                            use_attention_selection = True
+                except Exception as exc:
+                    logger.warning("Invalid volume/attention arrays for Page 1 selection: %s", exc)
+
+            if use_attention_selection:
+                valid_seg_3d = None
+                if seg_3d is not None:
+                    seg_arr = np.asarray(seg_3d)
+                    if seg_arr.shape == np.asarray(volume).shape:
+                        valid_seg_3d = seg_arr
+                    else:
+                        logger.warning(
+                            "Ignoring canonical segmentation with shape %s (expected %s)",
+                            seg_arr.shape,
+                            np.asarray(volume).shape,
+                        )
+                try:
+                    im, selected_indices, sel_meta = draw_attention_selected_grid(
+                        volume,
+                        attention,
+                        segmentation=valid_seg_3d,
+                        n=self.image_setting["n"],
+                        image_setting=self.image_setting,
+                    )
+                    selection_mode = sel_meta["mode"]
+                    n_selected = len(selected_indices)
+                    sn = (sel_meta["n_seg_slices"], sel_meta["n_total_slices"])
+                except Exception as exc:
+                    logger.error("Attention-based Page 1 slice selection failed, falling back: %s", exc)
+                    use_attention_selection = False
+
+            if not use_attention_selection:
+                try:
+                    im_res = draw_image_grid(
+                        img_obj,
+                        seg_obj,
+                        return_num_seg=True,
+                        image_setting=self.image_setting,
+                        is_suspicious=bool(self.diagnosis_overall),
+                    )
+                    im, sn = im_res if isinstance(im_res, tuple) else (im_res, (0, 0))
+                except Exception as exc:
+                    logger.error("Image draw failed: %s", exc)
+                    im = make_placeholder_image("MRI preview unavailable")
+                    sn = (0, 0)
 
             classification = classify_case(
                 score=score,
@@ -1275,6 +1644,8 @@ if _HAS_REPORTLAB:
                 unicode_capable=self.unicode_capable,
                 n_seg=sn[0],
                 n_total=sn[1],
+                selection_mode=selection_mode,
+                n_selected=n_selected,
             )
             color = classification["color"]
             warnings_list = [str(w) for w in (d.get("warnings") or []) if w]
@@ -1293,7 +1664,7 @@ if _HAS_REPORTLAB:
                 )
                 warn_tbl = Table(
                     [[Paragraph(warn_html, warn_style)]],
-                    colWidths=[self.frame._width - 10.0],
+                    colWidths=[self.frame._width - 6.0],
                 )
                 warn_tbl.setStyle(
                     TableStyle(
@@ -1341,7 +1712,7 @@ if _HAS_REPORTLAB:
             story.append(Spacer(1, 3))
 
             im_h, im_w = im.shape[:2]
-            max_img_w = self.frame._width - 10.0
+            max_img_w = self.frame._width - 6.0
             max_img_h = 148.0 if warnings_list else 180.0
             disp_w, disp_h = fit_image_size(im_w, im_h, max_img_w, max_img_h)
             img_flow = Image(array_to_png_buffer(im), width=disp_w, height=disp_h)
@@ -1485,7 +1856,7 @@ if _HAS_REPORTLAB:
                 ]
                 for field_name, opt_text in impression_options
             ]
-            action_table = Table(action_rows, colWidths=[16.0, self.impression_frame._width - 26.0], rowHeights=14.0)
+            action_table = Table(action_rows, colWidths=[16.0, self.impression_frame._width - 22.0], rowHeights=14.0)
             action_table.hAlign = "LEFT"
             action_table.setStyle(
                 TableStyle(
@@ -1507,7 +1878,7 @@ if _HAS_REPORTLAB:
             imp_story.append(
                 InteractiveTextField(
                     default_text="",
-                    width=self.impression_frame._width - 14.0,
+                    width=self.impression_frame._width - 10.0,
                     height=68.0,
                     field_name="clinical_comment",
                     left_indent=0,
@@ -1589,8 +1960,8 @@ if _HAS_REPORTLAB:
                     ("SPAN", (0, 0), (-1, 0)),
                 ]
             )
-            # Total width = 54 + 100 + 96 = 250 pt <= 256 pt column width
-            tbl = Table(table_rows, style=table_style, colWidths=[54.0, 100.0, 96.0])
+            # Total width = 52 + 98 + 96 = 246 pt <= 251.64 pt table_frame width
+            tbl = Table(table_rows, style=table_style, colWidths=[52.0, 98.0, 96.0])
             padded = TopPadder(tbl)
             padded.hAlign = "RIGHT"
             return padded
@@ -1645,8 +2016,8 @@ if _HAS_REPORTLAB:
                 textColor=HexColor("#0f172a"),
             )
             im_h, im_w = im.shape[:2]
-            max_w = self.frame_p2._width - 12.0
-            max_h = self.frame_p2._height - 56.0
+            max_w = self.frame_p2._width - 16.0
+            max_h = self.frame_p2._height - 60.0
             disp_w, disp_h = fit_image_size(im_w, im_h, max_w, max_h)
             img_flow = Image(array_to_png_buffer(im), width=disp_w, height=disp_h)
             img_flow.hAlign = "CENTER"
@@ -1708,6 +2079,7 @@ def generate_report(
         "warnings": list(getattr(res, "warnings", None) or []),
         "attention": getattr(res, "attention", None),
         "volume": getattr(res, "volume", None),
+        "segmentation": getattr(res, "segmentation", None),
         "image": display_img,
         "segment": seg_img,
     }

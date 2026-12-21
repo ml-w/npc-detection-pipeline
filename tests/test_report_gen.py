@@ -16,6 +16,7 @@ from utils.report_gen import (
     array_to_png_buffer,
     classify_case,
     compute_lesion_volume_cm3,
+    draw_attention_selected_grid,
     draw_image_grid,
     extract_display_image,
     fit_image_size,
@@ -30,6 +31,8 @@ from utils.report_gen import (
     resolve_fonts,
     resolve_logo_bytes,
     safe_text,
+    select_top_attention_slices,
+    _largest_connected_component_3d,
 )
 
 
@@ -426,3 +429,232 @@ def test_generate_report_with_attention_and_mismatched_grid_and_custom_branding(
     assert "Test Medical Center" in text
     assert "Not suspicious for NPC" in text
     assert "RESEARCH USE ONLY" in text
+
+
+@pytest.mark.unit
+def test_select_top_attention_slices_with_segmentation_prefers_attention_over_area():
+    # Single 6-connected primary tumour spanning slices 2..6.
+    # Slice 4 has a MUCH larger area (20x20=400 px) but low attention (10).
+    # Slices 2, 5, 6 have smaller areas (4x4=16 px) but higher attention (80, 90, 70).
+    seg = np.zeros((32, 32, 10), dtype=np.uint8)
+    seg[10:14, 10:14, 2] = 1
+    seg[10:14, 10:14, 3] = 1
+    seg[4:24, 4:24, 4] = 1  # largest area, low attention
+    seg[10:14, 10:14, 5] = 1
+    seg[10:14, 10:14, 6] = 1
+
+    # 4D attention (2 layers, H, W, S)
+    attn = np.zeros((2, 32, 32, 10), dtype=np.float32)
+    # Huge distractor outside tumour on slice 0 must be ignored
+    attn[:, 0:4, 0:4, 0] = 999.0
+    attn[:, 10:14, 10:14, 2] = 80.0
+    attn[:, 10:14, 10:14, 3] = 50.0
+    attn[:, 4:24, 4:24, 4] = 10.0
+    attn[:, 10:14, 10:14, 5] = 90.0
+    attn[:, 10:14, 10:14, 6] = 70.0
+
+    idx, meta = select_top_attention_slices(attn, segmentation=seg, n=3, reduce="mean")
+    assert idx == [2, 5, 6]  # ascending spatial order, beats slice 4's larger area
+    assert meta["mode"] == "primary_tumour_attention"
+    assert meta["n_seg_slices"] == 5
+    assert meta["n_primary_slices"] == 5
+    assert meta["n_total_slices"] == 10
+    assert meta["primary_mask"] is not None and meta["primary_mask"].dtype == bool
+
+    # Verify reduce="max" and 3D attention input
+    attn_max_diff = attn.copy()
+    attn_max_diff[0, 10:14, 10:14, 3] = 120.0
+    attn_max_diff[1, 10:14, 10:14, 3] = 0.0  # mean=60 (loses to 70), max=120 (wins)
+    idx_max, _ = select_top_attention_slices(attn_max_diff, segmentation=seg, n=3, reduce="max")
+    assert idx_max == [2, 3, 5]
+
+    attn_3d = attn.mean(axis=0)
+    idx_3d, meta_3d = select_top_attention_slices(attn_3d, segmentation=seg, n=3)
+    assert idx_3d == [2, 5, 6]
+    assert meta_3d["mode"] == "primary_tumour_attention"
+
+    # Tie-break on mean using max attention inside primary tumour mask
+    attn_tie = np.zeros((32, 32, 10), dtype=np.float32)
+    attn_tie[10:14, 10:14, 2] = 50.0  # mean=50, max=50
+    attn_tie[10:14, 10:14, 3] = 50.0  # mean=50, max=50
+    attn_tie[10:14, 10:14, 4] = 50.0  # mean=50, max=50
+    attn_tie[10:14, 10:14, 5] = 47.0
+    attn_tie[10, 10, 5] = 95.0  # 1*95 + 15*47 = 800 -> exact mean=50.0, max=95.0 (wins tie-break)
+    attn_tie[10:14, 10:14, 6] = 10.0
+    idx_tie, _ = select_top_attention_slices(attn_tie, segmentation=seg, n=3)
+    assert idx_tie == [2, 3, 5]
+
+
+@pytest.mark.unit
+def test_select_top_attention_slices_primary_tumour_isolation_and_numpy_fallback():
+    seg = np.zeros((32, 32, 12), dtype=np.uint8)
+    # Primary tumour: 6x6x4 = 144 voxels across slices 3..6
+    seg[12:18, 12:18, 3:7] = 1
+    # Disconnected tiny secondary island on slice 10: 2x2x1 = 4 voxels
+    seg[2:4, 2:4, 10] = 1
+
+    lcc_sitk = _largest_connected_component_3d(seg > 0, use_sitk=True)
+    lcc_numpy = _largest_connected_component_3d(seg > 0, use_sitk=False)
+    assert np.array_equal(lcc_sitk, lcc_numpy)
+    assert int(lcc_sitk.sum()) == 144
+    assert not lcc_sitk[:, :, 10].any()
+
+    attn = np.zeros((2, 32, 32, 12), dtype=np.float32)
+    attn[:, 2:4, 2:4, 10] = 1000.0  # huge attention on secondary island MUST be ignored
+    attn[:, 12:18, 12:18, 3] = 20.0
+    attn[:, 12:18, 12:18, 4] = 85.0
+    attn[:, 12:18, 12:18, 5] = 40.0
+    attn[:, 12:18, 12:18, 6] = 95.0
+
+    idx, meta = select_top_attention_slices(attn, segmentation=seg, n=3)
+    assert idx == [4, 5, 6]
+    assert 10 not in idx
+    assert meta["mode"] == "primary_tumour_attention"
+    assert meta["n_seg_slices"] == 5
+    assert meta["n_primary_slices"] == 4
+    assert meta["n_total_slices"] == 12
+    assert np.array_equal(meta["primary_mask"], lcc_sitk)
+
+
+@pytest.mark.unit
+def test_select_top_attention_slices_without_segmentation():
+    attn = np.zeros((2, 16, 16, 10), dtype=np.float32)
+    # Peak focal attention on slices 9, 1, 7 (given out of spatial order)
+    attn[:, 5, 5, 9] = 900.0
+    attn[:, 3, 8, 1] = 800.0
+    attn[:, 10, 2, 7] = 700.0
+    attn[:, :, :, 4] = 50.0  # high mean across slice, lower peak than focal slices
+
+    idx_none, meta_none = select_top_attention_slices(attn, segmentation=None, n=3)
+    assert idx_none == [1, 7, 9]  # ascending spatial order
+    assert meta_none["mode"] == "global_attention"
+    assert meta_none["n_seg_slices"] == 0
+    assert meta_none["n_total_slices"] == 10
+    assert meta_none["primary_mask"] is None
+
+    empty_seg = np.zeros((16, 16, 10), dtype=np.uint8)
+    idx_empty, meta_empty = select_top_attention_slices(attn, segmentation=empty_seg, n=3)
+    assert idx_empty == [1, 7, 9]
+    assert meta_empty["mode"] == "global_attention"
+    assert meta_empty["n_seg_slices"] == 0
+    assert meta_empty["primary_mask"] is None
+
+
+@pytest.mark.unit
+def test_draw_attention_selected_grid_variants():
+    rng = np.random.default_rng(123)
+    vol = rng.normal(100.0, 20.0, (64, 64, 10)).astype(np.float32)
+    attn = np.zeros((2, 64, 64, 10), dtype=np.float32)
+    seg = np.zeros((64, 64, 10), dtype=np.uint8)
+    seg[24:40, 24:40, 2:6] = 1
+    attn[:, 24:40, 24:40, 2] = 90.0
+    attn[:, 24:40, 24:40, 3] = 20.0
+    attn[:, 24:40, 24:40, 4] = 80.0
+    attn[:, 24:40, 24:40, 5] = 70.0
+
+    img_cfg = {"max_slice_size": 48, "padding_size": 16, "nrow": 3, "n": 3}
+    # 1) With segmentation (>=3 slices): cropped, contoured, RGB uint8
+    grid_seg, idx_seg, meta_seg = draw_attention_selected_grid(
+        vol, attn, segmentation=seg, n=3, image_setting=img_cfg, margins=2
+    )
+    assert idx_seg == [2, 4, 5]
+    assert meta_seg["mode"] == "primary_tumour_attention"
+    assert grid_seg.dtype == np.uint8 and grid_seg.ndim == 3 and grid_seg.shape[2] == 3
+    # Contour pixels are tinted toward orange (R > G and R > B)
+    assert np.any((grid_seg[..., 0].astype(int) - grid_seg[..., 2].astype(int)) > 40)
+
+    # 2) Fewer than 3 tumour slices: pads cleanly to 3-tile row width
+    seg_short = np.zeros((64, 64, 10), dtype=np.uint8)
+    seg_short[24:40, 24:40, 4:6] = 1  # only 2 slices
+    grid_short, idx_short, meta_short = draw_attention_selected_grid(
+        vol, attn, segmentation=seg_short, n=3, image_setting=img_cfg, margins=2
+    )
+    assert idx_short == [4, 5]
+    assert meta_short["n_primary_slices"] == 2
+    assert grid_short.dtype == np.uint8
+    assert grid_short.shape == grid_seg.shape  # padded to identical 3-tile layout
+
+    # 3) Without segmentation: full axial view tiles for top 3 peak-attention slices
+    attn_global = np.zeros((2, 64, 64, 10), dtype=np.float32)
+    attn_global[:, 10, 10, 8] = 100.0
+    attn_global[:, 20, 20, 1] = 95.0
+    attn_global[:, 30, 30, 5] = 90.0
+    grid_noseg, idx_noseg, meta_noseg = draw_attention_selected_grid(
+        vol, attn_global, segmentation=None, n=3, image_setting=img_cfg, margins=2
+    )
+    assert idx_noseg == [1, 5, 8]
+    assert meta_noseg["mode"] == "global_attention"
+    assert grid_noseg.dtype == np.uint8 and grid_noseg.shape == (64 + 4, 3 * 64 + 4 * 2, 3)
+
+
+@pytest.mark.report
+def test_report_frames_restored_and_attention_page1_end_to_end(tmp_path):
+    pytest.importorskip("reportlab")
+
+    # 1) Verify restored structural frame boundaries and non-overlapping layout
+    probe_pdf = tmp_path / "frames_probe.pdf"
+    canvas = report_gen.ReportGen_NPC_Screening(str(probe_pdf))
+    canvas.build_frames()
+    assert canvas.logo_frame.showBoundary == 1
+    assert canvas.patient_frame.showBoundary == 1
+    assert canvas.body_frame.showBoundary == 1
+    assert canvas.frame_p2.showBoundary == 1
+    assert canvas.frame.showBoundary == 0
+    assert canvas.impression_frame.showBoundary == 0
+    assert canvas.table_frame.showBoundary == 0
+
+    # Logo and patient frames touch seamlessly at margin + frame_w / 2
+    assert canvas.logo_frame._x2 == pytest.approx(canvas.patient_frame._x1)
+    assert canvas.logo_frame._y1 == pytest.approx(canvas.patient_frame._y1)
+    assert canvas.logo_frame._y2 == pytest.approx(canvas.patient_frame._y2)
+    # Full-width Page 1 body frame touches header bottom
+    assert canvas.body_frame._y2 == pytest.approx(canvas.logo_frame._y1)
+    assert canvas.body_frame._x1 == pytest.approx(canvas.logo_frame._x1)
+    assert canvas.body_frame._x2 == pytest.approx(canvas.patient_frame._x2)
+    # Impression and table frames are non-overlapping inside body_frame
+    assert canvas.impression_frame._x2 <= canvas.table_frame._x1
+    assert canvas.impression_frame._x1 >= canvas.body_frame._x1
+    assert canvas.table_frame._x2 <= canvas.body_frame._x2
+    assert canvas.impression_frame._y1 >= canvas.body_frame._y1
+    assert canvas.table_frame._y1 >= canvas.body_frame._y1
+    assert canvas.frame._y1 >= canvas.impression_frame._y2
+    assert canvas.frame._y2 <= canvas.body_frame._y2
+
+    # 2) End-to-end PDF with canonical segmentation + attention + lr_merge=True
+    rng = np.random.default_rng(7)
+    volume = rng.normal(100.0, 20.0, (64, 64, 12)).astype(np.float32)
+    seg_3d = np.zeros((64, 64, 12), dtype=np.uint8)
+    seg_3d[20:40, 20:40, 3:8] = 1
+    attention = rng.integers(0, 100, (2, 64, 64, 12), dtype=np.int16)
+    attention[:, 20:40, 20:40, 4] = 900
+    attention[:, 20:40, 20:40, 6] = 800
+    attention[:, 20:40, 20:40, 7] = 750
+
+    res_seg = _make_result(score=0.88, decision=True, with_img=True, with_seg=True)
+    res_seg.volume = volume
+    res_seg.attention = attention
+    res_seg.segmentation = seg_3d
+    res_seg.lr_merge = True
+
+    pdf_seg = tmp_path / "attn_primary_seg.pdf"
+    generate_report(res_seg, pdf_seg)
+    pages, text = _extract_pdf_text_and_pages(pdf_seg.read_bytes())
+    assert pages == 2
+    assert "Top 3 highest-attention slices within primary tumour" in text
+    assert "lr_merge=yes" in text
+    assert "RESEARCH USE ONLY" in text
+
+    # 3) End-to-end PDF with attention and NO segmentation
+    res_noseg = _make_result(score=0.35, decision=False, with_img=False, with_seg=False)
+    res_noseg.volume = volume
+    res_noseg.attention = attention
+    res_noseg.segmentation = None
+
+    pdf_noseg = tmp_path / "attn_no_seg.pdf"
+    generate_report(res_noseg, pdf_noseg)
+    pages_ns, text_ns = _extract_pdf_text_and_pages(pdf_noseg.read_bytes())
+    assert pages_ns == 2
+    assert "Top 3 highest-attention slices \\(spatial order; no segmented lesion detected\\)" in text_ns or (
+        "Top 3 highest-attention slices (spatial order; no segmented lesion detected)" in text_ns
+    )
+    assert "RESEARCH USE ONLY" in text_ns
