@@ -1169,7 +1169,8 @@ class TestDocsPage:
         at.run(timeout=15)
         assert not at.exception
         assert at.session_state["page"] == "docs"
-        assert at.query_params.get("page") == ["docs"]
+        # Streamlit <=1.5x AppTest stores query_params values as list[str]; newer versions return str
+        assert at.query_params.get("page") in ("docs", ["docs"])
         assert at.session_state["outcomes"] == fake_outcomes
         assert at.session_state["run_id"] == "keep_run"
 
