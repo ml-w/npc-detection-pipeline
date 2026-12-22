@@ -1451,7 +1451,7 @@ class DimseAdapter(PacsAdapter):
                         f"{len(files)} file(s) received{status_hint}) for series {series_instance_uid}{sop_hint}"
                     )
                 if failed_subops > 0:
-                    _LOG.warning(
+                    _logger.warning(
                         "DIMSE C-GET completed with %d failed sub-operation(s) and %d file(s) received for series %s",
                         failed_subops,
                         len(files),

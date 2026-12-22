@@ -47,7 +47,7 @@ jobs:
       - name: Install lightweight test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pytest SimpleITK Pillow numpy click reportlab streamlit opencv-python-headless PyYAML
+          pip install pytest SimpleITK Pillow numpy click reportlab streamlit opencv-python-headless PyYAML pydicom pynetdicom requests rich
 
       - name: Run pytest
         run: pytest -v

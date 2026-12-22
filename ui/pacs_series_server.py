@@ -185,20 +185,42 @@ def parse_pacs_filename(filename: str) -> Optional[tuple[str, str, int]]:
     return case_key, channel, int(z_str)
 
 
+def _resolve_media_storage() -> Any:
+    """Locate Streamlit's active MediaFileStorage across Tornado (<=1.54) and Starlette (>=1.55)."""
+    try:
+        from streamlit.web.server.media_file_handler import MediaFileHandler
+
+        storage = getattr(MediaFileHandler, "_storage", None)
+        if storage is not None:
+            return storage
+    except Exception:
+        pass
+    try:
+        from streamlit.runtime import Runtime
+
+        if Runtime.exists():
+            mgr = getattr(Runtime.instance(), "media_file_mgr", None)
+            storage = getattr(mgr, "_storage", None)
+            if storage is not None:
+                return storage
+    except Exception:
+        pass
+    return None
+
+
 def install_pacs_media_hook() -> bool:
-    """Install a thread-safe, idempotent interceptor on ``MediaFileHandler._storage``."""
+    """Install a thread-safe, idempotent interceptor on Streamlit's active ``MediaFileStorage``."""
     try:
         from streamlit.runtime.media_file_storage import (
             MediaFileKind,
             MediaFileStorageError,
         )
         from streamlit.runtime.memory_media_file_storage import MemoryFile
-        from streamlit.web.server.media_file_handler import MediaFileHandler
     except Exception:
         return False
 
     with _HOOK_LOCK:
-        storage = getattr(MediaFileHandler, "_storage", None)
+        storage = _resolve_media_storage()
         if storage is None:
             return False
 

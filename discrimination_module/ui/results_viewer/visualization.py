@@ -3,7 +3,6 @@ import numpy as np
 import SimpleITK as sitk
 import streamlit as st
 from typing import List, Tuple
-import rich
 
 logger = st.logger.get_logger("App")
 

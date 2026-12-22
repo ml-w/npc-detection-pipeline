@@ -1,7 +1,6 @@
 from typing import *
 import numpy as np
 import SimpleITK as sitk
-import rich
 import streamlit as st
 import logging
 from visualization import *

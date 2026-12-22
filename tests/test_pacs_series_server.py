@@ -37,11 +37,21 @@ def _clean_store():
 
 
 def _disable_media_storage(monkeypatch) -> None:
+    monkeypatch.setattr(pss, "_resolve_media_storage", lambda: None)
     try:
         from streamlit.web.server.media_file_handler import MediaFileHandler
     except ImportError:
         return
     monkeypatch.setattr(MediaFileHandler, "_storage", None, raising=False)
+
+
+def _attach_media_storage(monkeypatch, storage) -> None:
+    try:
+        from streamlit.web.server.media_file_handler import MediaFileHandler
+    except ImportError:
+        monkeypatch.setattr(pss, "_resolve_media_storage", lambda: storage)
+        return
+    monkeypatch.setattr(MediaFileHandler, "_storage", storage, raising=False)
 
 
 def _make_sample_result(
@@ -123,10 +133,9 @@ class TestLazyEvaluation:
     def test_lazy_http_does_not_compute_attention_upfront(self, monkeypatch):
         pytest.importorskip("streamlit")
         from streamlit.runtime.memory_media_file_storage import MemoryMediaFileStorage
-        from streamlit.web.server.media_file_handler import MediaFileHandler
 
         storage = MemoryMediaFileStorage("/media")
-        monkeypatch.setattr(MediaFileHandler, "_storage", storage, raising=False)
+        _attach_media_storage(monkeypatch, storage)
 
         res = _make_sample_result(n_layers=4)
         manifest = pss.register_pacs_case("rid_lazy", res)
@@ -313,11 +322,10 @@ class TestMediaFileHandlerHook:
             MemoryFile,
             MemoryMediaFileStorage,
         )
-        from streamlit.web.server.media_file_handler import MediaFileHandler
 
         storage = MemoryMediaFileStorage("/media")
         file_id = storage.load_and_get_id(b"png-bytes", "image/png", MediaFileKind.MEDIA)
-        monkeypatch.setattr(MediaFileHandler, "_storage", storage, raising=False)
+        _attach_media_storage(monkeypatch, storage)
 
         assert pss.install_pacs_media_hook() is True
         # Idempotent second call does not re-wrap
