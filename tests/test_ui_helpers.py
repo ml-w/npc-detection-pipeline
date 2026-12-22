@@ -1115,6 +1115,40 @@ class TestDocsPage:
         combined = all_ids + brand_ids
         assert len(combined) == len(set(combined)), f"Duplicate SVG IDs found: {combined}"
 
+    def test_docs_page_figure_structure_embedded_assets_and_privacy(self):
+        import base64
+        import docs_page
+
+        # Fig 3 detached from L<->R mirror inset
+        fig3 = docs_page.build_discrimination_decision_svg()
+        assert "Mirror TTA" not in fig3
+        assert "z_flip" not in fig3
+
+        # Fig 4 visually anchored to Fig 3's Transformer block
+        fig4 = docs_page.build_attention_pipeline_svg()
+        assert "from Fig 3" in fig4
+        assert "Transformer block (from Fig 3)" in fig4
+
+        # Fig 5 embeds all 3 local de-identified MRI crops as offline base64 data URIs
+        fig5 = docs_page.build_lr_mirror_svg()
+        assets_dir = UI_DIR / "assets" / "docs"
+        for fname in ("lr_asym_ori.png", "lr_asym_mir.png", "lr_asym_merged.png"):
+            path = assets_dir / fname
+            assert path.is_file(), f"Missing asset {path}"
+            b64_prefix = base64.b64encode(path.read_bytes()).decode("ascii")[:40]
+            assert f"data:image/png;base64,{b64_prefix}" in fig5
+
+        # Strict privacy: zero internal cohort or case identifiers anywhere in docs_page.py or Fig 5 visible text/attrs
+        src = (UI_DIR / "docs_page.py").read_text(encoding="utf-8")
+        fig5_no_b64 = re.sub(r'data:image/png;base64,[A-Za-z0-9+/=]+', "data:image/png;base64,<omitted>", fig5)
+        for forbidden_id in ("KWC_NPC_16", "npc_lr_kwc", "KWC"):
+            assert forbidden_id.lower() not in src.lower(), f"Internal ID leaked in docs_page.py: {forbidden_id}"
+            assert forbidden_id.lower() not in fig5_no_b64.lower(), f"Internal ID leaked in Fig 5: {forbidden_id}"
+
+        # Removed dense option grid comparison / modes table
+        assert not hasattr(docs_page, "build_attention_modes_svg")
+        assert not hasattr(docs_page, "_render_modes_table")
+
     def test_docs_page_strict_omission_of_confidence_token(self):
         import docs_page
 
@@ -1178,7 +1212,18 @@ class TestDocsPage:
         assert "How the NPC Detection Pipeline works" in all_md
         assert all_md.count('<svg class="npc-doc-svg"') == 5
         assert "Active case results preserved" in all_md
-        assert "D1 + L↔R Merge" in all_md
+        for sec_id in ("sec-overview", "sec-prep", "sec-decision", "sec-attention", "sec-enhancement"):
+            assert f'id="{sec_id}"' in all_md
+        for fig_tag in ("Fig 1", "Fig 2", "Fig 3", "Fig 4", "Fig 5"):
+            assert fig_tag in all_md
+        assert "L↔R Mirror Merge" in all_md
+        assert "KWC_NPC_16" not in all_md
+        assert re.search(
+            r"conf_token|confidence[\s_-]+token|confidence[\s_-]+query|conf_rnn|conf_cnn|"
+            r"confidence[\s_-]+branch|\bL\s*\+\s*2\b|\+\s*2\s+tokens?",
+            all_md,
+            re.IGNORECASE,
+        ) is None
 
         # Header button swaps to "Screening"
         hdr_btns_docs = [b for b in at.button if b.key == "docs_btn"]

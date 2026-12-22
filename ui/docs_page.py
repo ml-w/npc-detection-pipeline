@@ -6,11 +6,16 @@ and WCAG-legible across both Dark PACS and Light Daylight Clinic themes.
 """
 from __future__ import annotations
 
+import base64
 import html
 import re
+from functools import lru_cache
+from pathlib import Path
 from typing import Callable
 
 import streamlit as st
+
+_ASSETS_DIR = Path(__file__).resolve().parent / "assets" / "docs"
 
 DOCS_CSS = """
 <style>
@@ -180,13 +185,19 @@ DOCS_CSS = """
   color: var(--npc-ink) !important;
   font-weight: 600;
 }
+[data-testid="stMarkdownContainer"] .npc-docs-body a,
+.npc-docs-body a {
+  color: var(--npc-accent-ink) !important;
+  text-decoration: underline !important;
+  text-underline-offset: 2px;
+}
 [data-testid="stMarkdownContainer"] .npc-docs-body code,
 .npc-docs-body code,
-[data-testid="stMarkdownContainer"] .npc-docs-table code,
-.npc-docs-table code {
+[data-testid="stMarkdownContainer"] .npc-docs-callout-text code,
+.npc-docs-callout-text code {
   font-family: 'IBM Plex Mono', monospace;
   font-size: 0.82rem;
-  background: var(--npc-surface-2);
+  background: var(--npc-surface) !important;
   border: 1px solid var(--npc-line);
   border-radius: 4px;
   padding: 1px 5px;
@@ -270,81 +281,26 @@ DOCS_CSS = """
   color: var(--npc-muted) !important;
   margin: 0 !important;
 }
-.npc-docs-table-wrap {
-  border: 1px solid var(--npc-line);
-  border-radius: 10px;
-  background: var(--npc-surface);
-  overflow-x: auto;
-  margin: 12px 0 16px 0;
-}
-.npc-docs-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.84rem;
-  font-variant-numeric: tabular-nums;
-}
-.npc-docs-table th,
-.npc-docs-table td {
-  text-align: left;
-  padding: 10px 14px;
-  border-top: none;
-  border-left: none;
-  border-right: none;
-  border-bottom: 1px solid var(--npc-line);
-  vertical-align: top;
-}
-.npc-docs-table tr:last-child td {
-  border-bottom: none;
-}
-[data-testid="stMarkdownContainer"] .npc-docs-table th,
-.npc-docs-table th {
-  font-weight: 600 !important;
-  font-size: 0.79rem !important;
-  color: var(--npc-muted) !important;
-  background: var(--npc-surface-2);
-  white-space: nowrap;
-}
-[data-testid="stMarkdownContainer"] .npc-docs-table td,
-.npc-docs-table td {
+[data-testid="stMarkdownContainer"] .npc-docs-card-text strong,
+.npc-docs-card-text strong {
   color: var(--npc-ink) !important;
+  font-weight: 600;
 }
-[data-testid="stMarkdownContainer"] .npc-docs-table td.muted,
-.npc-docs-table td.muted {
+.npc-docs-xref {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  margin: 6px 0 4px 0;
+}
+[data-testid="stMarkdownContainer"] .npc-docs-xref,
+.npc-docs-xref {
   color: var(--npc-muted) !important;
 }
-.npc-docs-mono {
-  font-family: 'IBM Plex Mono', monospace;
-  font-variant-numeric: tabular-nums;
-  font-size: 0.8rem;
-}
-.npc-docs-badge {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 0.76rem;
-  font-weight: 500;
-  border: 1px solid var(--npc-line);
-  background: var(--npc-surface-2);
-  white-space: nowrap;
-}
-[data-testid="stMarkdownContainer"] .npc-docs-badge.ok,
-.npc-docs-badge.ok {
-  color: var(--npc-neg) !important;
-  background: var(--npc-neg-bg);
-  border-color: transparent;
-}
-[data-testid="stMarkdownContainer"] .npc-docs-badge.warn,
-.npc-docs-badge.warn {
-  color: var(--npc-warn) !important;
-  background: var(--npc-warn-bg);
-  border-color: transparent;
-}
-[data-testid="stMarkdownContainer"] .npc-docs-badge.accent,
-.npc-docs-badge.accent {
+[data-testid="stMarkdownContainer"] .npc-docs-xref a,
+.npc-docs-xref a {
   color: var(--npc-accent-ink) !important;
-  background: var(--npc-svg-accent-soft);
-  border-color: transparent;
+  font-weight: 500;
+  text-decoration: underline !important;
+  text-underline-offset: 2px;
 }
 .npc-docs-callout {
   display: flex;
@@ -355,7 +311,7 @@ DOCS_CSS = """
   border-radius: 8px;
   background: var(--npc-surface-2);
   padding: 14px 16px;
-  margin: 18px 0 20px 0;
+  margin: 14px 0 18px 0;
 }
 [data-testid="stMarkdownContainer"] .npc-docs-callout-title,
 .npc-docs-callout-title {
@@ -370,6 +326,11 @@ DOCS_CSS = """
   line-height: 1.55 !important;
   color: var(--npc-muted) !important;
   margin: 0 !important;
+}
+[data-testid="stMarkdownContainer"] .npc-docs-callout-text strong,
+.npc-docs-callout-text strong {
+  color: var(--npc-ink) !important;
+  font-weight: 600;
 }
 @media (max-width: 760px) {
   .npc-docs-hero {
@@ -389,13 +350,6 @@ DOCS_CSS = """
   .npc-doc-svg {
     min-width: 0;
     width: 100%;
-  }
-  .npc-docs-table {
-    font-size: 0.78rem;
-  }
-  .npc-docs-table th,
-  .npc-docs-table td {
-    padding: 8px 10px;
   }
 }
 </style>
@@ -454,6 +408,14 @@ def _arrow_marker_def(marker_id: str, color: str = "var(--npc-muted)") -> str:
         f'<path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="{color}"/>'
         f'</marker>'
     )
+
+
+@lru_cache(maxsize=8)
+def _load_doc_asset_data_uri(filename: str) -> str:
+    """Load a local PNG asset from ``ui/assets/docs`` as an offline base64 data URI."""
+    data = (_ASSETS_DIR / filename).read_bytes()
+    b64 = base64.b64encode(data).decode("ascii")
+    return f"data:image/png;base64,{b64}"
 
 
 def build_pipeline_overview_svg() -> str:
@@ -578,7 +540,6 @@ def build_pipeline_overview_svg() -> str:
             parts.append(
                 f'<text x="{x + 14}" y="{by}" fill="var(--npc-muted)" font-size="11.5">{html.escape(line)}</text>'
             )
-        # Bottom output pill
         parts.append(
             f'<rect x="{x + 12}" y="{card_y + card_h - 32}" width="{card_w - 24}" height="22" rx="5" '
             f'fill="var(--npc-surface-2)" stroke="var(--npc-line)" stroke-width="0.9"/>'
@@ -587,8 +548,6 @@ def build_pipeline_overview_svg() -> str:
             f'<text x="{x + card_w / 2:.1f}" y="{card_y + card_h - 17}" text-anchor="middle" '
             f'class="mono" fill="var(--npc-ink)" font-size="10.8" font-weight="500">{html.escape(foot)}</text>'
         )
-
-        # Arrow to next card
         if idx < len(cards) - 1:
             ax1 = x + card_w + 2
             ax2 = cards[idx + 1][0] - 3
@@ -600,7 +559,6 @@ def build_pipeline_overview_svg() -> str:
                 f'stroke="{a_col}" stroke-width="1.6" marker-end="url(#{m_id})"/>'
             )
 
-    # Bottom shared infrastructure strip
     parts.append(
         '<rect x="24" y="274" width="1072" height="38" rx="8" '
         'fill="var(--npc-surface-2)" stroke="var(--npc-line)" stroke-width="1"/>'
@@ -645,7 +603,7 @@ def build_preprocess_localise_svg() -> str:
         # Left Panel: Normalisation
         '<rect x="24" y="20" width="448" height="350" rx="10" fill="var(--npc-svg-card)" stroke="var(--npc-line)" stroke-width="1.25"/>',
         '<text x="44" y="48" class="mono" fill="var(--npc-accent-ink)" font-size="11" font-weight="500">Part A</text>',
-        '<text x="44" y="70" fill="var(--npc-ink)" font-size="15" font-weight="600">Intensity & spatial normalisation</text>',
+        '<text x="44" y="70" fill="var(--npc-ink)" font-size="15" font-weight="600">Intensity &amp; spatial normalisation</text>',
         # Histogram sub-box
         '<rect x="44" y="88" width="408" height="148" rx="8" fill="var(--npc-svg-card-alt)" stroke="var(--npc-line)" stroke-width="1"/>',
         '<text x="58" y="108" fill="var(--npc-ink)" font-size="12" font-weight="600">Nyul histogram alignment</text>',
@@ -676,17 +634,14 @@ def build_preprocess_localise_svg() -> str:
         '<text x="260" y="226" fill="var(--npc-ink)" font-size="10.2" font-weight="500">Nyul reference scale</text>',
         # Spatial voxel box
         '<rect x="44" y="252" width="408" height="98" rx="8" fill="var(--npc-svg-card-alt)" stroke="var(--npc-line)" stroke-width="1"/>',
-        '<text x="58" y="272" fill="var(--npc-ink)" font-size="12" font-weight="600">RAS+ canonical spatial resampling & tissue mask</text>',
-        # Raw variable voxel schematic
+        '<text x="58" y="272" fill="var(--npc-ink)" font-size="12" font-weight="600">RAS+ canonical spatial resampling &amp; tissue mask</text>',
         '<rect x="56" y="286" width="66" height="44" rx="4" fill="var(--npc-surface)" stroke="var(--npc-muted)" stroke-width="1.2" stroke-dasharray="4 3"/>',
         '<text x="89" y="305" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="9.8">Variable</text>',
         '<text x="89" y="320" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="9.6">spacing</text>',
         '<line x1="126" y1="308" x2="152" y2="308" stroke="var(--npc-muted)" stroke-width="1.4" marker-end="url(#doc-f2-arr)"/>',
-        # Standardised voxel schematic
         '<rect x="156" y="286" width="132" height="44" rx="5" fill="var(--npc-svg-accent-soft)" stroke="var(--npc-accent-ink)" stroke-width="1.4"/>',
         '<text x="222" y="305" text-anchor="middle" class="mono" fill="var(--npc-ink)" font-size="11" font-weight="600">0.45 × 0.45 × 4.0</text>',
         '<text x="222" y="320" text-anchor="middle" class="mono" fill="var(--npc-accent-ink)" font-size="10">mm · RAS+ grid</text>',
-        # Tissue mask badge
         '<line x1="292" y1="308" x2="318" y2="308" stroke="var(--npc-muted)" stroke-width="1.4" marker-end="url(#doc-f2-arr)"/>',
         '<rect x="322" y="286" width="118" height="44" rx="5" fill="var(--npc-surface)" stroke="var(--npc-line)" stroke-width="1.2"/>',
         '<text x="381" y="305" text-anchor="middle" fill="var(--npc-ink)" font-size="11" font-weight="600">Huang mask</text>',
@@ -698,7 +653,6 @@ def build_preprocess_localise_svg() -> str:
         '<text x="512" y="70" fill="var(--npc-ink)" font-size="15" font-weight="600">3-stage tumour localisation (UNetLocTexHistDeeper)</text>',
     ]
 
-    # Three axial schematic tiles for Coarse -> Grow/Dilate -> Fine
     stage_specs = [
         (512, "1 · Coarse", "Broad probability", "coarse"),
         (706, "2 · Grow / Dilate", "3D binary dilation", "dilate"),
@@ -711,12 +665,10 @@ def build_preprocess_localise_svg() -> str:
         parts.append(
             f'<text x="{sx + 87}" y="110" text-anchor="middle" fill="var(--npc-ink)" font-size="12" font-weight="600">{stitle}</text>'
         )
-        # Axial head/nasopharynx schematic
         cx, cy = sx + 87, 178
         parts.append(
             f'<ellipse cx="{cx}" cy="{cy}" rx="58" ry="48" fill="var(--npc-svg-mri-bg)" stroke="var(--npc-svg-mri-hi)" stroke-width="1.4"/>'
         )
-        # Subtle inner anatomy (airway + skull base + posterior wall)
         parts.append(
             f'<path d="M {cx - 26} {cy - 8} Q {cx} {cy - 22} {cx + 26} {cy - 8} L {cx + 18} {cy + 14} Q {cx} {cy + 6} {cx - 18} {cy + 14} z" '
             f'fill="var(--npc-bg)" fill-opacity="0.72" stroke="var(--npc-svg-mri-mid)" stroke-width="1"/>'
@@ -742,20 +694,17 @@ def build_preprocess_localise_svg() -> str:
                 f'stroke="var(--npc-accent-ink)" stroke-width="1.2"/>'
             )
         else:
-            # Fine cyan contour
             parts.append(
                 f'<path d="M {cx + 2} {cy - 4} C {cx + 8} {cy - 12}, {cx + 26} {cy - 9}, {cx + 28} {cy + 2} '
                 f'C {cx + 30} {cy + 13}, {cx + 16} {cy + 16}, {cx + 6} {cy + 10} C {cx} {cy + 6}, {cx - 2} {cy + 1}, {cx + 2} {cy - 4} z" '
                 f'fill="var(--npc-svg-cyan-soft)" fill-opacity="0.55" stroke="var(--npc-cyan)" stroke-width="2.2"/>'
             )
-            # Crop crosshair
             parts.append(
                 f'<line x1="{cx + 14}" y1="{cy - 28}" x2="{cx + 14}" y2="{cy + 30}" stroke="var(--npc-cyan)" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.7"/>'
             )
             parts.append(
                 f'<line x1="{cx - 18}" y1="{cy + 2}" x2="{cx + 42}" y2="{cy + 2}" stroke="var(--npc-cyan)" stroke-width="0.9" stroke-dasharray="2 3" opacity="0.7"/>'
             )
-
         parts.append(
             f'<text x="{sx + 87}" y="248" text-anchor="middle" fill="var(--npc-muted)" font-size="11">{ssub}</text>'
         )
@@ -764,7 +713,6 @@ def build_preprocess_localise_svg() -> str:
                 f'<line x1="{sx + 176}" y1="176" x2="{sx + 191}" y2="176" stroke="var(--npc-muted)" stroke-width="1.6" marker-end="url(#doc-f2-arr)"/>'
             )
 
-    # Output ROI Crop card
     parts.append(
         '<line x1="987" y1="264" x2="987" y2="281" stroke="var(--npc-cyan)" stroke-width="1.6" marker-end="url(#doc-f2-arr-cyan)"/>'
     )
@@ -801,7 +749,7 @@ def build_preprocess_localise_svg() -> str:
 
 
 def build_discrimination_decision_svg() -> str:
-    """Figure 3: How the screening decision is derived (ONLY a single [CLS] query token)."""
+    """Figure 3: Core screening decision forward pass (single [CLS] token, no mirror inset)."""
     defs = (
         "<defs>"
         + _arrow_marker_def("doc-f3-arr", "var(--npc-muted)")
@@ -811,13 +759,12 @@ def build_discrimination_decision_svg() -> str:
     )
     parts = [
         defs,
-        '<rect x="0" y="0" width="1120" height="448" rx="8" fill="var(--npc-bg)" fill-opacity="0.35"/>',
+        '<rect x="0" y="0" width="1120" height="356" rx="8" fill="var(--npc-bg)" fill-opacity="0.35"/>',
         '<text x="24" y="32" fill="var(--npc-ink)" font-size="15" font-weight="600">rAIdiologist discrimination forward pass</text>',
         '<text x="1096" y="32" text-anchor="end" class="mono" fill="var(--npc-accent-ink)" font-size="11.2">1 [CLS] + 1,536 patch tokens = 1,537 total</text>',
         # Box 1: ROI Volume
         '<rect x="24" y="64" width="144" height="202" rx="10" fill="var(--npc-svg-card)" stroke="var(--npc-line)" stroke-width="1.25"/>',
         '<text x="96" y="88" text-anchor="middle" fill="var(--npc-ink)" font-size="13" font-weight="600">ROI volume</text>',
-        # Stacked axial slice plates
         '<rect x="52" y="106" width="68" height="68" rx="4" fill="var(--npc-svg-mri-bg)" stroke="var(--npc-svg-mri-hi)" stroke-width="1" opacity="0.55"/>',
         '<rect x="60" y="114" width="68" height="68" rx="4" fill="var(--npc-svg-mri-mid)" stroke="var(--npc-svg-mri-hi)" stroke-width="1" opacity="0.72"/>',
         '<rect x="68" y="122" width="68" height="68" rx="4" fill="var(--npc-svg-mri-bg)" stroke="var(--npc-cyan)" stroke-width="1.4"/>',
@@ -846,13 +793,10 @@ def build_discrimination_decision_svg() -> str:
         '<rect x="424" y="64" width="212" height="202" rx="10" fill="var(--npc-svg-card)" stroke="var(--npc-accent-ink)" stroke-width="1.4"/>',
         '<text x="530" y="88" text-anchor="middle" fill="var(--npc-ink)" font-size="13" font-weight="600">Token sequence</text>',
         '<text x="530" y="105" text-anchor="middle" class="mono" fill="var(--npc-accent-ink)" font-size="10.5">LayerNorm + Sinusoidal PE</text>',
-        # Highlighted SINGLE [CLS] token
         '<rect x="440" y="122" width="44" height="58" rx="6" fill="var(--npc-accent)" stroke="var(--npc-accent-ink)" stroke-width="1.2"/>',
         '<text x="462" y="149" text-anchor="middle" class="mono" fill="#FFFFFF" font-size="11" font-weight="600">[CLS]</text>',
         '<text x="462" y="166" text-anchor="middle" class="mono" fill="#FFFFFF" font-size="10">1 tok</text>',
-        # Plus separator
         '<text x="494" y="156" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="14" font-weight="600">+</text>',
-        # Patch tokens strip
         '<rect x="504" y="122" width="116" height="58" rx="6" fill="var(--npc-svg-card-alt)" stroke="var(--npc-line)" stroke-width="1"/>',
     ]
     for ti in range(4):
@@ -872,7 +816,6 @@ def build_discrimination_decision_svg() -> str:
         '<rect x="667" y="64" width="206" height="202" rx="10" fill="var(--npc-svg-accent-soft)" stroke="var(--npc-accent-ink)" stroke-width="1.4"/>',
         '<text x="770" y="88" text-anchor="middle" fill="var(--npc-ink)" font-size="13" font-weight="600">Transformer encoder</text>',
         '<text x="770" y="105" text-anchor="middle" class="mono" fill="var(--npc-accent-ink)" font-size="10.5">20 stacked layers</text>',
-        # Stacked encoder layers visual
         '<rect x="691" y="120" width="166" height="44" rx="6" fill="var(--npc-surface)" stroke="var(--npc-line)" stroke-width="1" opacity="0.65"/>',
         '<rect x="685" y="128" width="166" height="44" rx="6" fill="var(--npc-surface)" stroke="var(--npc-line)" stroke-width="1" opacity="0.82"/>',
         '<rect x="679" y="136" width="174" height="58" rx="6" fill="var(--npc-svg-card)" stroke="var(--npc-accent-ink)" stroke-width="1.3"/>',
@@ -884,22 +827,19 @@ def build_discrimination_decision_svg() -> str:
         # Downward branch to Section 4
         '<line x1="770" y1="268" x2="770" y2="299" stroke="var(--npc-cyan)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#doc-f3-arr-cyan)"/>',
         '<rect x="652" y="302" width="236" height="32" rx="6" fill="var(--npc-svg-cyan-soft)" stroke="var(--npc-cyan)" stroke-width="1.1"/>',
-        '<text x="770" y="322" text-anchor="middle" class="mono" fill="var(--npc-ink)" font-size="10.8" font-weight="600">20 × 1,536 weights → Section 4</text>',
+        '<text x="770" y="322" text-anchor="middle" class="mono" fill="var(--npc-ink)" font-size="10.8" font-weight="600">20 × 1,536 weights → Section 04</text>',
         # Arrow 4 -> 5
         '<line x1="875" y1="165" x2="901" y2="165" stroke="var(--npc-accent-ink)" stroke-width="1.6" marker-end="url(#doc-f3-arr-acc)"/>',
         # Box 5: Readout & Probability Gauge
         '<rect x="904" y="64" width="192" height="202" rx="10" fill="var(--npc-svg-card)" stroke="var(--npc-line)" stroke-width="1.25"/>',
-        '<text x="1000" y="88" text-anchor="middle" fill="var(--npc-ink)" font-size="13" font-weight="600">Readout & decision</text>',
+        '<text x="1000" y="88" text-anchor="middle" fill="var(--npc-ink)" font-size="13" font-weight="600">Readout &amp; decision</text>',
         '<rect x="920" y="104" width="160" height="44" rx="6" fill="var(--npc-svg-card-alt)" stroke="var(--npc-line)" stroke-width="1"/>',
         '<text x="1000" y="122" text-anchor="middle" fill="var(--npc-ink)" font-size="11" font-weight="500">Final [CLS] → Linear</text>',
         '<text x="1000" y="139" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="10.6">p = sigmoid(z)</text>',
-        # Probability gauge inside Box 5
         '<text x="1000" y="170" text-anchor="middle" fill="var(--npc-ink)" font-size="11" font-weight="600">Malignancy probability</text>',
         '<rect x="922" y="180" width="78" height="14" rx="4" fill="var(--npc-svg-neg-soft)"/>',
         '<rect x="1000" y="180" width="78" height="14" rx="4" fill="var(--npc-svg-pos-soft)"/>',
-        # 40-60% borderline zone
         '<rect x="984" y="178" width="32" height="18" fill="var(--npc-warn)" fill-opacity="0.28" stroke="var(--npc-warn)" stroke-width="1" stroke-dasharray="2 2"/>',
-        # 50% threshold line
         '<line x1="1000" y1="175" x2="1000" y2="199" stroke="var(--npc-ink)" stroke-width="2"/>',
         '<text x="922" y="211" class="mono" fill="var(--npc-neg)" font-size="10" font-weight="600">0%</text>',
         '<text x="1000" y="211" text-anchor="middle" class="mono" fill="var(--npc-ink)" font-size="10" font-weight="600">50%</text>',
@@ -907,46 +847,79 @@ def build_discrimination_decision_svg() -> str:
         '<text x="955" y="229" text-anchor="middle" fill="var(--npc-neg)" font-size="10">Not susp.</text>',
         '<text x="1045" y="229" text-anchor="middle" fill="var(--npc-pos)" font-size="10">Suspicious</text>',
         '<text x="1000" y="250" text-anchor="middle" fill="var(--npc-warn)" font-size="10.2" font-weight="500">40–60% borderline band</text>',
-        # Bottom inset panel: Optional L<->R mirror logit averaging
-        '<rect x="24" y="348" width="1072" height="78" rx="10" fill="var(--npc-svg-card)" stroke="var(--npc-line)" stroke-width="1.2"/>',
-        '<rect x="40" y="366" width="180" height="42" rx="6" fill="var(--npc-svg-card-alt)" stroke="var(--npc-line)" stroke-width="1"/>',
-        '<text x="130" y="384" text-anchor="middle" fill="var(--npc-ink)" font-size="11.5" font-weight="600">Optional L↔R Mirror TTA</text>',
-        '<text x="130" y="399" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="10.2">~2× runtime · 0 extra VRAM</text>',
-        # Original + Mirrored mini pills
-        '<rect x="244" y="362" width="154" height="22" rx="5" fill="var(--npc-svg-card-alt)" stroke="var(--npc-line)" stroke-width="1"/>',
-        '<text x="321" y="377" text-anchor="middle" class="mono" fill="var(--npc-ink)" font-size="10.8">Original ROI → z_orig</text>',
-        '<rect x="244" y="390" width="154" height="22" rx="5" fill="var(--npc-svg-card-alt)" stroke="var(--npc-line)" stroke-width="1"/>',
-        '<text x="321" y="405" text-anchor="middle" class="mono" fill="var(--npc-ink)" font-size="10.8">Mirrored ROI → z_flip</text>',
-        '<path d="M 400 373 H 416 V 401 H 400" fill="none" stroke="var(--npc-muted)" stroke-width="1.3"/>',
-        '<line x1="416" y1="387" x2="438" y2="387" stroke="var(--npc-muted)" stroke-width="1.4" marker-end="url(#doc-f3-arr)"/>',
-        '<rect x="442" y="366" width="236" height="42" rx="6" fill="var(--npc-svg-accent-soft)" stroke="var(--npc-accent-ink)" stroke-width="1.1"/>',
-        '<text x="560" y="384" text-anchor="middle" class="mono" fill="var(--npc-ink)" font-size="11.5" font-weight="600">z̄ = ½ (z_orig + z_flip)</text>',
-        '<text x="560" y="400" text-anchor="middle" class="mono" fill="var(--npc-accent-ink)" font-size="10.5">p = sigmoid(z̄)</text>',
-        '<text x="706" y="378" fill="var(--npc-ink)" font-size="11.6" font-weight="600">Symmetric scoring benefits</text>',
-        '<text x="706" y="395" fill="var(--npc-muted)" font-size="11">Reduces laterality bias &amp; airway false positives;</text>',
-        '<text x="706" y="411" fill="var(--npc-muted)" font-size="11">also merges flip-aligned attention maps when enabled.</text>',
     ])
 
     return _svg_wrap(
         "".join(parts),
         width=1120,
-        height=448,
+        height=356,
         aria_label=(
-            "rAIdiologist forward pass: 320 by 320 by 25 ROI volume encoded by SWRAN_Block 2.5D CNN "
+            "rAIdiologist core forward pass: 320 by 320 by 25 ROI volume encoded by SWRAN_Block 2.5D CNN "
             "and AdaptiveMaxPool 8 by 8 into 1,536 patch vectors, prepended with a single CLS query token "
             "for 1,537 tokens total, processed by a 20-layer Transformer Encoder with d_model 2048 and 32 heads, "
             "and mapped via LayerNorm and Linear readout with sigmoid to malignancy probability versus a 50 percent "
-            "threshold, plus optional L-R mirror logit averaging."
+            "threshold, with a dashed branch saving 20 by 1,536 CLS-to-patch attention weights for Section 04."
         ),
     )
 
 
+def _mini_slice_heatmap(
+    ox: float,
+    oy: float,
+    size: float,
+    hot_intensity: float,
+    shift_y: float = 0.0,
+) -> str:
+    """Draw one 8x8 patch grid card with warm nasopharyngeal attention squares."""
+    cell = size / 8.0
+    out = [
+        f'<rect x="{ox:.1f}" y="{oy:.1f}" width="{size:.1f}" height="{size:.1f}" rx="4" '
+        f'fill="#121621" stroke="var(--npc-line)" stroke-width="1"/>'
+    ]
+    # Soft nasopharyngeal hotspot centered around patch (4.6, 3.6 + shift_y)
+    hx, hy = 4.6, 3.7 + shift_y
+    for r in range(8):
+        for c in range(8):
+            dist2 = (c - hx) ** 2 + (r - hy) ** 2
+            if dist2 < 0.7:
+                fill = "#EF4444"
+                op = 0.92 * hot_intensity
+            elif dist2 < 2.2:
+                fill = "#F97316"
+                op = 0.78 * hot_intensity
+            elif dist2 < 4.5:
+                fill = "#EAB308"
+                op = 0.48 * hot_intensity
+            elif dist2 < 8.0:
+                fill = "#22C55E"
+                op = 0.25 * hot_intensity
+            else:
+                fill = "#1E293B"
+                op = 0.65
+            if op < 0.08:
+                continue
+            out.append(
+                f'<rect x="{ox + c * cell + 1.0:.1f}" y="{oy + r * cell + 1.0:.1f}" '
+                f'width="{cell - 2.0:.1f}" height="{cell - 2.0:.1f}" rx="1.4" '
+                f'fill="{fill}" fill-opacity="{op:.2f}"/>'
+            )
+    return "".join(out)
+
+
 def build_attention_pipeline_svg() -> str:
-    """Figure 4: Extracting [CLS] -> Patch attention weights and rendering overlays."""
+    """Figure 4: Visually rich attention map construction anchored to Fig 3's Transformer block."""
     defs = (
         "<defs>"
         + _arrow_marker_def("doc-f4-arr", "var(--npc-muted)")
+        + _arrow_marker_def("doc-f4-arr-acc", "var(--npc-accent-ink)")
         + _arrow_marker_def("doc-f4-arr-cyan", "var(--npc-cyan)")
+        + '<radialGradient id="doc-f4-hot" cx="58%" cy="49%" r="36%">'
+          '<stop offset="0%" stop-color="#EF4444" stop-opacity="0.92"/>'
+          '<stop offset="32%" stop-color="#F97316" stop-opacity="0.72"/>'
+          '<stop offset="60%" stop-color="#EAB308" stop-opacity="0.42"/>'
+          '<stop offset="82%" stop-color="#06B6D4" stop-opacity="0.16"/>'
+          '<stop offset="100%" stop-color="#0B0D11" stop-opacity="0"/>'
+          '</radialGradient>'
         + '<linearGradient id="doc-f4-turbo" x1="0%" y1="0%" x2="100%" y2="0%">'
           '<stop offset="0%" stop-color="#30123B"/><stop offset="22%" stop-color="#4145AB"/>'
           '<stop offset="45%" stop-color="#28BBEC"/><stop offset="65%" stop-color="#A4FC3C"/>'
@@ -964,376 +937,288 @@ def build_attention_pipeline_svg() -> str:
           '</linearGradient>'
         + "</defs>"
     )
-    steps = [
-        (24, "1 · Extract weights", "20 layers · 32 heads avg", "[CLS] → Patch row", "20 × 1,536"),
-        (242, "2 · Reshape 3D", "Undo sequence flatten", "8 × 8 × 24 patches", "20 × 8 × 8 × 24"),
-        (460, "3 · Reduce layers", "User-selectable mode", "Mean / Max / Layer k", "8 × 8 × 24"),
-        (678, "4 · Resample ROI", "Standard or D1 Exact-RF", "Map back to axial px", "320 × 320 × 25"),
-        (896, "5 · Scale & overlay", "Case-wide min-max", "LUT + α + cyan contour", "[0 – 255] uint8"),
-    ]
+
     parts = [
         defs,
-        '<rect x="0" y="0" width="1120" height="264" rx="8" fill="var(--npc-bg)" fill-opacity="0.35"/>',
-        '<text x="24" y="32" fill="var(--npc-ink)" font-size="15" font-weight="600">From Transformer self-attention weights to PACS overlay</text>',
+        '<rect x="0" y="0" width="1120" height="416" rx="8" fill="var(--npc-bg)" fill-opacity="0.35"/>',
+        '<text x="24" y="32" fill="var(--npc-ink)" font-size="15" font-weight="600">Building the self-attention map from Fig 3&rsquo;s Transformer block</text>',
         '<text x="1096" y="32" text-anchor="end" class="mono" fill="var(--npc-muted)" font-size="11">Relative within-case focus · independent of score</text>',
+        # =========================================================================
+        # Stage 1: Anchor — Exact Transformer block motif from Fig 3
+        # =========================================================================
+        '<rect x="24" y="54" width="218" height="284" rx="10" fill="var(--npc-svg-accent-soft)" stroke="var(--npc-accent-ink)" stroke-width="1.5"/>',
+        '<rect x="38" y="68" width="190" height="24" rx="5" fill="var(--npc-surface)" stroke="var(--npc-accent-ink)" stroke-width="1"/>',
+        '<text x="133" y="84" text-anchor="middle" class="mono" fill="var(--npc-accent-ink)" font-size="10.2" font-weight="600">Transformer block (from Fig 3)</text>',
+        # Stacked violet encoder plates matching Fig 3
+        '<rect x="56" y="108" width="166" height="52" rx="6" fill="var(--npc-surface)" stroke="var(--npc-line)" stroke-width="1" opacity="0.62"/>',
+        '<rect x="50" y="116" width="166" height="52" rx="6" fill="var(--npc-surface)" stroke="var(--npc-line)" stroke-width="1" opacity="0.82"/>',
+        '<rect x="44" y="124" width="174" height="66" rx="6" fill="var(--npc-svg-card)" stroke="var(--npc-accent-ink)" stroke-width="1.35"/>',
+        '<text x="131" y="148" text-anchor="middle" fill="var(--npc-ink)" font-size="11.5" font-weight="600">Multi-head self-attention</text>',
+        '<text x="131" y="166" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="10">20 layers · 32 heads</text>',
+        '<text x="131" y="182" text-anchor="middle" class="mono" fill="var(--npc-accent-ink)" font-size="9.8">d_model = 2,048</text>',
+        # Token strip echoed from Fig 3
+        '<rect x="40" y="210" width="46" height="44" rx="6" fill="var(--npc-accent)" stroke="var(--npc-accent-ink)" stroke-width="1.2"/>',
+        '<text x="63" y="232" text-anchor="middle" class="mono" fill="#FFFFFF" font-size="10.8" font-weight="600">[CLS]</text>',
+        '<text x="63" y="246" text-anchor="middle" class="mono" fill="#FFFFFF" font-size="9.2">query</text>',
+        '<rect x="94" y="210" width="132" height="44" rx="6" fill="var(--npc-svg-card)" stroke="var(--npc-line)" stroke-width="1"/>',
     ]
-    for idx, (x, title, sub1, sub2, shape) in enumerate(steps):
-        stroke = "var(--npc-cyan)" if idx == 4 else "var(--npc-line)"
-        bg = "var(--npc-svg-cyan-soft)" if idx == 4 else "var(--npc-svg-card)"
+    for pi in range(5):
+        px = 101 + pi * 24
         parts.append(
-            f'<rect x="{x}" y="52" width="196" height="114" rx="10" fill="{bg}" stroke="{stroke}" stroke-width="1.25"/>'
+            f'<rect x="{px}" y="217" width="19" height="19" rx="3" fill="var(--npc-surface-2)" stroke="var(--npc-muted)" stroke-width="0.9"/>'
         )
-        parts.append(
-            f'<text x="{x + 14}" y="76" fill="var(--npc-ink)" font-size="13" font-weight="600">{html.escape(title)}</text>'
-        )
-        parts.append(
-            f'<text x="{x + 14}" y="96" fill="var(--npc-muted)" font-size="11.2">{html.escape(sub1)}</text>'
-        )
-        parts.append(
-            f'<text x="{x + 14}" y="114" fill="var(--npc-ink)" font-size="11.2" font-weight="500">{html.escape(sub2)}</text>'
-        )
-        parts.append(
-            f'<rect x="{x + 12}" y="130" width="172" height="24" rx="5" fill="var(--npc-surface-2)" stroke="var(--npc-line)" stroke-width="0.9"/>'
-        )
-        parts.append(
-            f'<text x="{x + 98}" y="146" text-anchor="middle" class="mono" fill="var(--npc-ink)" font-size="10.8" font-weight="600">{html.escape(shape)}</text>'
-        )
-        if idx < len(steps) - 1:
-            m_id = "doc-f4-arr-cyan" if idx == 3 else "doc-f4-arr"
-            col = "var(--npc-cyan)" if idx == 3 else "var(--npc-muted)"
-            parts.append(
-                f'<line x1="{x + 198}" y1="109" x2="{steps[idx + 1][0] - 3}" y2="109" stroke="{col}" stroke-width="1.6" marker-end="url(#{m_id})"/>'
-            )
-
-    # Bottom perceptual LUT colourbar preview strip
     parts.extend([
-        '<rect x="24" y="184" width="1072" height="64" rx="8" fill="var(--npc-svg-card)" stroke="var(--npc-line)" stroke-width="1"/>',
-        '<text x="42" y="206" fill="var(--npc-ink)" font-size="12" font-weight="600">Client-side perceptual LUTs in PACS viewer</text>',
-        '<text x="42" y="226" fill="var(--npc-muted)" font-size="11">Threshold slider hides low values (transparent below lo; full peak at hi).</text>',
-        # Turbo bar
-        '<text x="478" y="206" class="mono" fill="var(--npc-ink)" font-size="11" font-weight="600">Turbo (default)</text>',
-        '<rect x="478" y="213" width="184" height="14" rx="4" fill="url(#doc-f4-turbo)" stroke="var(--npc-line)" stroke-width="0.8"/>',
-        '<text x="478" y="240" class="mono" fill="var(--npc-muted)" font-size="9.8">0 (low)</text>',
-        '<text x="662" y="240" text-anchor="end" class="mono" fill="var(--npc-muted)" font-size="9.8">255 (peak)</text>',
-        # Inferno bar
-        '<text x="688" y="206" class="mono" fill="var(--npc-ink)" font-size="11" font-weight="600">Inferno</text>',
-        '<rect x="688" y="213" width="184" height="14" rx="4" fill="url(#doc-f4-inferno)" stroke="var(--npc-line)" stroke-width="0.8"/>',
-        '<text x="688" y="240" class="mono" fill="var(--npc-muted)" font-size="9.8">0 (low)</text>',
-        '<text x="872" y="240" text-anchor="end" class="mono" fill="var(--npc-muted)" font-size="9.8">255 (peak)</text>',
-        # JET bar
-        '<text x="898" y="206" class="mono" fill="var(--npc-ink)" font-size="11" font-weight="600">JET</text>',
-        '<rect x="898" y="213" width="180" height="14" rx="4" fill="url(#doc-f4-jet)" stroke="var(--npc-line)" stroke-width="0.8"/>',
-        '<text x="898" y="240" class="mono" fill="var(--npc-muted)" font-size="9.8">0 (low)</text>',
-        '<text x="1078" y="240" text-anchor="end" class="mono" fill="var(--npc-muted)" font-size="9.8">255 (peak)</text>',
+        '<text x="160" y="248" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="9.8">p₁ · p₂ ··· p₁₅₃₆</text>',
+        '<text x="133" y="286" text-anchor="middle" fill="var(--npc-ink)" font-size="11.5" font-weight="600">1 · Read attention row</text>',
+        '<text x="133" y="304" text-anchor="middle" fill="var(--npc-muted)" font-size="10.8">Saved at inference for</text>',
+        '<text x="133" y="320" text-anchor="middle" fill="var(--npc-muted)" font-size="10.8">every Transformer layer</text>',
+        # Arrow 1 -> 2
+        '<line x1="244" y1="196" x2="268" y2="196" stroke="var(--npc-accent-ink)" stroke-width="1.7" marker-end="url(#doc-f4-arr-acc)"/>',
+        # =========================================================================
+        # Stage 2: [CLS] -> Patch Attention Fan + 1D Colour-Coded Weight Bar Strip
+        # =========================================================================
+        '<rect x="271" y="54" width="244" height="284" rx="10" fill="var(--npc-svg-card)" stroke="var(--npc-line)" stroke-width="1.25"/>',
+        '<text x="393" y="80" text-anchor="middle" fill="var(--npc-ink)" font-size="12.5" font-weight="600">2 · [CLS] → Patch weights</text>',
+        '<text x="393" y="96" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="10">Mean over 32 heads · 1 × 1,536</text>',
+        # Visual fan area
+        '<rect x="287" y="108" width="212" height="164" rx="8" fill="#0E1219" stroke="var(--npc-line)" stroke-width="1"/>',
+    ])
+
+    # [CLS] source node in fan
+    cls_x, cls_y = 393, 134
+    # 12 representative patch bars along the bottom of the fan
+    bar_heights = [12, 16, 10, 22, 46, 68, 76, 52, 24, 14, 18, 11]
+    bar_colors = [
+        "#334155", "#3B82F6", "#334155", "#06B6D4",
+        "#EAB308", "#F97316", "#EF4444", "#F97316",
+        "#22C55E", "#334155", "#3B82F6", "#334155",
+    ]
+    bar_stroke_w = [0.9, 1.0, 0.8, 1.2, 2.0, 2.6, 3.0, 2.2, 1.2, 0.9, 1.0, 0.8]
+    bar_op = [0.42, 0.5, 0.38, 0.62, 0.84, 0.92, 0.96, 0.86, 0.62, 0.42, 0.5, 0.38]
+
+    for i, (bh, col, sw, op) in enumerate(zip(bar_heights, bar_colors, bar_stroke_w, bar_op)):
+        bx = 299 + i * 16
+        bcx = bx + 6
+        bar_top = 258 - bh
+        parts.append(
+            f'<line x1="{cls_x}" y1="{cls_y + 13}" x2="{bcx}" y2="{bar_top - 2}" '
+            f'stroke="{col}" stroke-width="{sw}" stroke-opacity="{op:.2f}"/>'
+        )
+        parts.append(
+            f'<rect x="{bx}" y="{bar_top}" width="12" height="{bh}" rx="2" fill="{col}" fill-opacity="0.92"/>'
+        )
+    parts.extend([
+        f'<rect x="{cls_x - 28}" y="{cls_y - 12}" width="56" height="26" rx="6" fill="var(--npc-accent)" stroke="#FFFFFF" stroke-width="1"/>',
+        f'<text x="{cls_x}" y="{cls_y + 5}" text-anchor="middle" class="mono" fill="#FFFFFF" font-size="10.8" font-weight="600">[CLS]</text>',
+        '<text x="393" y="294" text-anchor="middle" fill="var(--npc-muted)" font-size="10.8">Bright warm rays = patches</text>',
+        '<text x="393" y="310" text-anchor="middle" fill="var(--npc-muted)" font-size="10.8">carrying strongest evidence</text>',
+        '<text x="393" y="326" text-anchor="middle" class="mono" fill="var(--npc-accent-ink)" font-size="10">20 × 1,536 saved</text>',
+        # Arrow 2 -> 3
+        '<line x1="517" y1="196" x2="541" y2="196" stroke="var(--npc-muted)" stroke-width="1.7" marker-end="url(#doc-f4-arr)"/>',
+        # =========================================================================
+        # Stage 3: 3D Spatial Folding (8x8x24 stacked axial slice cards)
+        # =========================================================================
+        '<rect x="544" y="54" width="252" height="284" rx="10" fill="var(--npc-svg-card)" stroke="var(--npc-line)" stroke-width="1.25"/>',
+        '<text x="670" y="80" text-anchor="middle" fill="var(--npc-ink)" font-size="12.5" font-weight="600">3 · Fold into 3D patch grid</text>',
+        '<text x="670" y="96" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="10">20 × 8 × 8 × 24 slices</text>',
+        # Subtle back container
+        '<rect x="560" y="108" width="220" height="164" rx="8" fill="var(--npc-svg-card-alt)" stroke="var(--npc-line)" stroke-width="1"/>',
+        # Stacked 8x8 heatmap slices (back to front)
+        _mini_slice_heatmap(574, 114, 98, hot_intensity=0.45, shift_y=-0.3),
+        _mini_slice_heatmap(614, 126, 102, hot_intensity=0.72, shift_y=-0.1),
+        _mini_slice_heatmap(654, 138, 106, hot_intensity=1.0, shift_y=0.0),
+        '<text x="582" y="227" class="mono" fill="var(--npc-muted)" font-size="9.6">z=1</text>',
+        '<text x="624" y="243" class="mono" fill="var(--npc-muted)" font-size="9.6">z=11</text>',
+        '<text x="734" y="260" class="mono" fill="var(--npc-cyan)" font-size="9.8" font-weight="600">z=24</text>',
+        '<text x="670" y="294" text-anchor="middle" fill="var(--npc-muted)" font-size="10.8">Restores each token to its</text>',
+        '<text x="670" y="310" text-anchor="middle" fill="var(--npc-muted)" font-size="10.8">exact axial slice &amp; patch</text>',
+        '<text x="670" y="326" text-anchor="middle" class="mono" fill="var(--npc-ink)" font-size="10">8 × 8 patches / slice</text>',
+        # Arrow 3 -> 4 (Layer reduction badge above arrow)
+        '<line x1="798" y1="196" x2="822" y2="196" stroke="var(--npc-cyan)" stroke-width="1.7" marker-end="url(#doc-f4-arr-cyan)"/>',
+        # =========================================================================
+        # Stage 4: Layer Reduction & Smooth Axial MRI Overlay + LUT colourbar
+        # =========================================================================
+        '<rect x="825" y="54" width="271" height="284" rx="10" fill="var(--npc-svg-cyan-soft)" stroke="var(--npc-cyan)" stroke-width="1.4"/>',
+        '<text x="960" y="80" text-anchor="middle" fill="var(--npc-ink)" font-size="12.5" font-weight="600">4 · Reduce &amp; overlay on MRI</text>',
+        '<text x="960" y="96" text-anchor="middle" class="mono" fill="var(--npc-cyan)" font-size="10" font-weight="600">Mean / Max / Layer k · 320×320</text>',
+        # Matte dark PACS axial viewport
+        '<rect x="849" y="108" width="222" height="164" rx="8" fill="#0B0D11" stroke="var(--npc-line)" stroke-width="1.1"/>',
+        # Axial head & skull base silhouette
+        '<ellipse cx="960" cy="190" rx="76" ry="62" fill="#1E2532" stroke="#475569" stroke-width="1.5"/>',
+        '<ellipse cx="960" cy="190" rx="64" ry="51" fill="#141923"/>',
+        # Posterior spine / clivus landmarks
+        '<ellipse cx="960" cy="236" rx="22" ry="9" fill="#2A3346"/>',
+        '<ellipse cx="960" cy="158" rx="24" ry="11" fill="#273042"/>',
+        # Nasopharynx airway cavity
+        '<path d="M 926 184 Q 960 166 994 184 L 986 208 Q 960 198 934 208 z" fill="#07090E" stroke="#334155" stroke-width="1"/>',
+        # Dashed midline
+        '<line x1="960" y1="116" x2="960" y2="250" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="4 4" opacity="0.65"/>',
+        # Smooth heatmap glow
+        '<ellipse cx="977" cy="191" rx="56" ry="44" fill="url(#doc-f4-hot)"/>',
+        # Cyan tumour contour
+        '<path d="M 956 176 C 966 168, 992 174, 998 189 C 1002 203, 986 211, 968 206 C 954 202, 948 187, 956 176 z" '
+        'fill="none" stroke="#00E5FF" stroke-width="2"/>',
+        # Orientation chips
+        '<rect x="857" y="116" width="18" height="18" rx="3" fill="#111827" fill-opacity="0.85"/>',
+        '<text x="866" y="129" text-anchor="middle" class="mono" fill="#FBBF24" font-size="10.5" font-weight="600">R</text>',
+        '<rect x="1045" y="116" width="18" height="18" rx="3" fill="#111827" fill-opacity="0.85"/>',
+        '<text x="1054" y="129" text-anchor="middle" class="mono" fill="#38BDF8" font-size="10.5" font-weight="600">L</text>',
+        # Compact Turbo colourbar inside viewport
+        '<rect x="865" y="254" width="190" height="8" rx="3" fill="url(#doc-f4-turbo)" stroke="#334155" stroke-width="0.6"/>',
+        '<text x="960" y="294" text-anchor="middle" fill="var(--npc-ink)" font-size="10.8" font-weight="500">Smooth upsampling + cyan mask</text>',
+        '<text x="960" y="310" text-anchor="middle" fill="var(--npc-muted)" font-size="10.5">Case-wide min-max [0–255]</text>',
+        '<text x="960" y="326" text-anchor="middle" class="mono" fill="var(--npc-cyan)" font-size="10" font-weight="600">Turbo · Inferno · JET</text>',
+        # Bottom legend strip
+        '<rect x="24" y="356" width="1072" height="44" rx="8" fill="var(--npc-svg-card)" stroke="var(--npc-line)" stroke-width="1"/>',
+        '<text x="42" y="382" fill="var(--npc-ink)" font-size="11.5" font-weight="600">Viewer LUTs:</text>',
+        '<rect x="128" y="372" width="96" height="12" rx="3" fill="url(#doc-f4-turbo)" stroke="var(--npc-line)" stroke-width="0.7"/>',
+        '<text x="232" y="382" class="mono" fill="var(--npc-muted)" font-size="10.4">Turbo (default)</text>',
+        '<rect x="348" y="372" width="96" height="12" rx="3" fill="url(#doc-f4-inferno)" stroke="var(--npc-line)" stroke-width="0.7"/>',
+        '<text x="452" y="382" class="mono" fill="var(--npc-muted)" font-size="10.4">Inferno</text>',
+        '<rect x="520" y="372" width="96" height="12" rx="3" fill="url(#doc-f4-jet)" stroke="var(--npc-line)" stroke-width="0.7"/>',
+        '<text x="624" y="382" class="mono" fill="var(--npc-muted)" font-size="10.4">JET</text>',
+        '<line x1="664" y1="366" x2="664" y2="390" stroke="var(--npc-line)" stroke-width="1"/>',
+        '<text x="682" y="382" fill="var(--npc-muted)" font-size="10.8">Relative focus within this case — never absolute malignancy risk.</text>',
     ])
 
     return _svg_wrap(
         "".join(parts),
         width=1120,
-        height=264,
+        height=416,
         aria_label=(
-            "Self-attention map construction: extract CLS to Patch weights across 20 layers, "
-            "reshape to 20 by 8 by 8 by 24, reduce via mean, max, or single layer, resample to "
-            "320 by 320 by 25, scale case-wide min-max to 0-255, and render with Turbo, Inferno, or JET LUT."
+            "Four-stage visual explanation of how the self-attention map is built: "
+            "starting directly from Fig 3's 20-layer Transformer block with a single CLS token, "
+            "extracting CLS-to-patch attention rays and a colour-coded weight bar strip, "
+            "folding weights back into stacked 8 by 8 by 24 axial heatmap slices, "
+            "and reducing layers via mean, max, or single layer onto a smooth 320 by 320 axial MRI "
+            "overlay with cyan tumour contour and Turbo, Inferno, or JET LUT."
         ),
     )
 
 
-def build_attention_modes_svg() -> str:
-    """Figure 5: Exact 3-way resolution grid comparison on 320x320 axial slice."""
-    scale = 180.0 / 320.0
-    rf_centers = [32, 64, 96, 128, 192, 224, 256, 288]
-    d1_interpolated = {(0, 4), (0, 9), (4, 0), (4, 5), (5, 4), (5, 9), (9, 0), (9, 5)}
+def build_lr_mirror_svg() -> str:
+    """Figure 5: L<->R mirror merge workflow + real de-identified asymmetrical NPC case."""
+    ori_uri = _load_doc_asset_data_uri("lr_asym_ori.png")
+    mir_uri = _load_doc_asset_data_uri("lr_asym_mir.png")
+    mrg_uri = _load_doc_asset_data_uri("lr_asym_merged.png")
 
     defs = (
-        '<defs>'
-        '<pattern id="doc-f5-hatch" width="6" height="6" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">'
-        '<rect width="6" height="6" fill="var(--npc-svg-warn-soft)" fill-opacity="0.72"/>'
-        '<line x1="0" y1="0" x2="0" y2="6" stroke="var(--npc-warn)" stroke-width="1.6" opacity="0.85"/>'
-        '</pattern>'
-        '</defs>'
+        "<defs>"
+        + _arrow_marker_def("doc-f5-arr", "var(--npc-muted)")
+        + _arrow_marker_def("doc-f5-arr-acc", "var(--npc-accent-ink)")
+        + _arrow_marker_def("doc-f5-arr-cyan", "var(--npc-cyan)")
+        + '<clipPath id="doc-f5-clip-ori"><rect x="64" y="330" width="248" height="223" rx="6"/></clipPath>'
+        + '<clipPath id="doc-f5-clip-mir"><rect x="436" y="330" width="248" height="223" rx="6"/></clipPath>'
+        + '<clipPath id="doc-f5-clip-mrg"><rect x="808" y="330" width="248" height="223" rx="6"/></clipPath>'
+        + "</defs>"
     )
 
     parts = [
         defs,
-        '<rect x="0" y="0" width="1120" height="456" rx="8" fill="var(--npc-bg)" fill-opacity="0.35"/>',
-        '<text x="24" y="32" fill="var(--npc-ink)" font-size="15" font-weight="600">Attention resolution grid comparison on 320 × 320 axial slice</text>',
-        '<text x="1096" y="32" text-anchor="end" class="mono" fill="var(--npc-muted)" font-size="11">Matches PACS viewer resolution grid overlay</text>',
+        '<rect x="0" y="0" width="1120" height="638" rx="8" fill="var(--npc-bg)" fill-opacity="0.35"/>',
+        # =========================================================================
+        # TOP BAND: How L<->R Mirror Merge works (Symmetric TTA)
+        # =========================================================================
+        '<text x="24" y="32" fill="var(--npc-ink)" font-size="15" font-weight="600">Optional L↔R mirror merge (symmetric test-time augmentation)</text>',
+        '<text x="1096" y="32" text-anchor="end" class="mono" fill="var(--npc-muted)" font-size="11">~2× discriminator time · zero extra VRAM</text>',
+        '<rect x="24" y="48" width="1072" height="202" rx="10" fill="var(--npc-svg-card)" stroke="var(--npc-line)" stroke-width="1.25"/>',
+        # Shared input pill
+        '<rect x="44" y="122" width="128" height="54" rx="8" fill="var(--npc-svg-card-alt)" stroke="var(--npc-line)" stroke-width="1.2"/>',
+        '<text x="108" y="146" text-anchor="middle" fill="var(--npc-ink)" font-size="12" font-weight="600">ROI volume</text>',
+        '<text x="108" y="163" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="10">320 × 320 × 25</text>',
+        # Fork lines
+        '<path d="M 172 149 H 192 V 96 H 212" fill="none" stroke="var(--npc-muted)" stroke-width="1.4" marker-end="url(#doc-f5-arr)"/>',
+        '<path d="M 172 149 H 192 V 202 H 212" fill="none" stroke="var(--npc-accent-ink)" stroke-width="1.4" marker-end="url(#doc-f5-arr-acc)"/>',
+        # Top branch: Original
+        '<rect x="216" y="72" width="150" height="48" rx="7" fill="var(--npc-svg-card-alt)" stroke="var(--npc-line)" stroke-width="1.1"/>',
+        '<text x="291" y="93" text-anchor="middle" fill="var(--npc-ink)" font-size="11.5" font-weight="600">Original orientation</text>',
+        '<text x="291" y="109" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="10">Unflipped ROI</text>',
+        '<line x1="368" y1="96" x2="394" y2="96" stroke="var(--npc-muted)" stroke-width="1.4" marker-end="url(#doc-f5-arr)"/>',
+        '<rect x="398" y="72" width="136" height="48" rx="7" fill="var(--npc-svg-accent-soft)" stroke="var(--npc-accent-ink)" stroke-width="1.2"/>',
+        '<text x="466" y="93" text-anchor="middle" fill="var(--npc-ink)" font-size="11.5" font-weight="600">rAIdiologist</text>',
+        '<text x="466" y="109" text-anchor="middle" class="mono" fill="var(--npc-accent-ink)" font-size="10">Pass 1</text>',
+        '<line x1="536" y1="96" x2="562" y2="96" stroke="var(--npc-muted)" stroke-width="1.4" marker-end="url(#doc-f5-arr)"/>',
+        '<rect x="566" y="72" width="212" height="48" rx="7" fill="var(--npc-svg-card-alt)" stroke="var(--npc-line)" stroke-width="1.1"/>',
+        '<text x="672" y="93" text-anchor="middle" fill="var(--npc-ink)" font-size="11.5" font-weight="600">Original heatmap &amp; logit</text>',
+        '<text x="672" y="109" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="10">H_orig · z_orig</text>',
+        # Bottom branch: L<->R Flip + Flip back
+        '<rect x="216" y="178" width="150" height="48" rx="7" fill="var(--npc-svg-accent-soft)" stroke="var(--npc-accent-ink)" stroke-width="1.2"/>',
+        '<text x="291" y="199" text-anchor="middle" fill="var(--npc-ink)" font-size="11.5" font-weight="600">Horizontal L↔R flip</text>',
+        '<text x="291" y="215" text-anchor="middle" class="mono" fill="var(--npc-accent-ink)" font-size="10">Mirrored anatomy</text>',
+        '<line x1="368" y1="202" x2="394" y2="202" stroke="var(--npc-accent-ink)" stroke-width="1.4" marker-end="url(#doc-f5-arr-acc)"/>',
+        '<rect x="398" y="178" width="136" height="48" rx="7" fill="var(--npc-svg-accent-soft)" stroke="var(--npc-accent-ink)" stroke-width="1.2"/>',
+        '<text x="466" y="199" text-anchor="middle" fill="var(--npc-ink)" font-size="11.5" font-weight="600">rAIdiologist</text>',
+        '<text x="466" y="215" text-anchor="middle" class="mono" fill="var(--npc-accent-ink)" font-size="10">Pass 2</text>',
+        '<line x1="536" y1="202" x2="562" y2="202" stroke="var(--npc-cyan)" stroke-width="1.5" marker-end="url(#doc-f5-arr-cyan)"/>',
+        '<rect x="566" y="178" width="212" height="48" rx="7" fill="var(--npc-svg-cyan-soft)" stroke="var(--npc-cyan)" stroke-width="1.4"/>',
+        '<text x="672" y="199" text-anchor="middle" fill="var(--npc-ink)" font-size="11.3" font-weight="600">Flip heatmap back to anatomy</text>',
+        '<text x="672" y="215" text-anchor="middle" class="mono" fill="var(--npc-cyan)" font-size="10" font-weight="600">H_flip_aligned · z_flip</text>',
+        # Merge bracket into 50/50 Merge
+        '<path d="M 778 96 H 804 V 202 H 778" fill="none" stroke="var(--npc-cyan)" stroke-width="1.5"/>',
+        '<line x1="804" y1="149" x2="834" y2="149" stroke="var(--npc-cyan)" stroke-width="1.6" marker-end="url(#doc-f5-arr-cyan)"/>',
+        # 50/50 Merge box
+        '<rect x="838" y="88" width="236" height="122" rx="9" fill="var(--npc-svg-neg-soft)" stroke="var(--npc-neg)" stroke-width="1.4"/>',
+        '<text x="956" y="114" text-anchor="middle" fill="var(--npc-ink)" font-size="13.5" font-weight="600">50 / 50 Merge</text>',
+        '<line x1="858" y1="126" x2="1054" y2="126" stroke="var(--npc-line)" stroke-width="1"/>',
+        '<text x="956" y="146" text-anchor="middle" fill="var(--npc-ink)" font-size="10.8" font-weight="600">Aligned heatmap</text>',
+        '<text x="956" y="162" text-anchor="middle" class="mono" fill="var(--npc-muted)" font-size="10.2">½ (H_orig + H_flip_aligned)</text>',
+        '<text x="956" y="182" text-anchor="middle" fill="var(--npc-ink)" font-size="10.8" font-weight="600">Averaged score</text>',
+        '<text x="956" y="198" text-anchor="middle" class="mono" fill="var(--npc-neg)" font-size="10.2" font-weight="600">z̄ = ½ (z_orig + z_flip) → σ(z̄)</text>',
+        # =========================================================================
+        # BOTTOM BAND: Real De-Identified Asymmetrical NPC Case Showcase
+        # =========================================================================
+        '<text x="24" y="280" fill="var(--npc-ink)" font-size="14" font-weight="600">Illustrative asymmetrical NPC case</text>',
+        '<text x="1096" y="280" text-anchor="end" class="mono" fill="var(--npc-muted)" font-size="10.8">Left-dominant mass · cyan = tumour mask · dashed = midline</text>',
+        # Card 1: Original pass only
+        '<rect x="24" y="294" width="328" height="328" rx="10" fill="var(--npc-svg-card)" stroke="var(--npc-line)" stroke-width="1.25"/>',
+        '<text x="44" y="317" fill="var(--npc-ink)" font-size="12.5" font-weight="600">1 · Original pass only</text>',
+        '<text x="332" y="317" text-anchor="end" class="mono" fill="var(--npc-warn)" font-size="10.2" font-weight="600">Laterality bias</text>',
+        '<rect x="64" y="330" width="248" height="223" rx="6" fill="#0B0D11" stroke="var(--npc-line)" stroke-width="1.1"/>',
+        f'<image href="{ori_uri}" x="64" y="330" width="248" height="223" preserveAspectRatio="xMidYMid slice" clip-path="url(#doc-f5-clip-ori)"/>',
+        '<rect x="64" y="330" width="248" height="223" rx="6" fill="none" stroke="var(--npc-line)" stroke-width="1.1"/>',
+        '<text x="188" y="576" text-anchor="middle" class="mono" fill="var(--npc-ink)" font-size="10.8" font-weight="600">Dice@0.40 = 0.026 · Centre err 7.8 mm</text>',
+        '<text x="188" y="596" text-anchor="middle" fill="var(--npc-muted)" font-size="10.5">Faint activation despite large left-dominant mass</text>',
+        '<text x="188" y="611" text-anchor="middle" fill="var(--npc-muted)" font-size="10.5">sitting across the nasopharyngeal midline.</text>',
+        # Plus connector 1 -> 2
+        '<circle cx="374" cy="442" r="14" fill="var(--npc-surface-2)" stroke="var(--npc-line)" stroke-width="1.2"/>',
+        '<text x="374" y="447" text-anchor="middle" class="mono" fill="var(--npc-ink)" font-size="15" font-weight="600">+</text>',
+        # Card 2: Mirrored (aligned back)
+        '<rect x="396" y="294" width="328" height="328" rx="10" fill="var(--npc-svg-card)" stroke="var(--npc-cyan)" stroke-width="1.3"/>',
+        '<text x="416" y="317" fill="var(--npc-ink)" font-size="12.5" font-weight="600">2 · L↔R Mirrored (aligned back)</text>',
+        '<text x="704" y="317" text-anchor="end" class="mono" fill="var(--npc-cyan)" font-size="10.2" font-weight="600">Flipped back</text>',
+        '<rect x="436" y="330" width="248" height="223" rx="6" fill="#0B0D11" stroke="var(--npc-cyan)" stroke-width="1.1"/>',
+        f'<image href="{mir_uri}" x="436" y="330" width="248" height="223" preserveAspectRatio="xMidYMid slice" clip-path="url(#doc-f5-clip-mir)"/>',
+        '<rect x="436" y="330" width="248" height="223" rx="6" fill="none" stroke="var(--npc-cyan)" stroke-width="1.1"/>',
+        '<text x="560" y="576" text-anchor="middle" class="mono" fill="var(--npc-ink)" font-size="10.8" font-weight="600">Dice@0.40 = 0.235</text>',
+        '<text x="560" y="596" text-anchor="middle" fill="var(--npc-muted)" font-size="10.5">Flipping moves the lesion to the opposite side,</text>',
+        '<text x="560" y="611" text-anchor="middle" fill="var(--npc-muted)" font-size="10.5">recovering strong focus inside the cyan mask.</text>',
+        # Arrow connector 2 -> 3
+        '<circle cx="746" cy="442" r="14" fill="var(--npc-svg-neg-soft)" stroke="var(--npc-neg)" stroke-width="1.2"/>',
+        '<text x="746" y="447" text-anchor="middle" class="mono" fill="var(--npc-neg)" font-size="14" font-weight="600">→</text>',
+        # Card 3: Merged L<->R Average
+        '<rect x="768" y="294" width="328" height="328" rx="10" fill="var(--npc-svg-card)" stroke="var(--npc-neg)" stroke-width="1.5"/>',
+        '<text x="788" y="317" fill="var(--npc-ink)" font-size="12.5" font-weight="600">3 · Merged L↔R Average</text>',
+        '<text x="1076" y="317" text-anchor="end" class="mono" fill="var(--npc-neg)" font-size="10.2" font-weight="600">10× overlap</text>',
+        '<rect x="808" y="330" width="248" height="223" rx="6" fill="#0B0D11" stroke="var(--npc-neg)" stroke-width="1.2"/>',
+        f'<image href="{mrg_uri}" x="808" y="330" width="248" height="223" preserveAspectRatio="xMidYMid slice" clip-path="url(#doc-f5-clip-mrg)"/>',
+        '<rect x="808" y="330" width="248" height="223" rx="6" fill="none" stroke="var(--npc-neg)" stroke-width="1.2"/>',
+        '<text x="932" y="576" text-anchor="middle" class="mono" fill="var(--npc-neg)" font-size="10.6" font-weight="600">Dice@0.40 = 0.272 · Centre err 3.4 mm</text>',
+        '<text x="932" y="596" text-anchor="middle" fill="var(--npc-muted)" font-size="10.5">Hotspot locked strictly onto the diseased side</text>',
+        '<text x="932" y="611" text-anchor="middle" fill="var(--npc-muted)" font-size="10.5">without smearing into healthy tissue.</text>',
     ]
-
-    panels = [
-        (
-            24,
-            "Standard 8×8",
-            "dual_crop = False",
-            "var(--npc-line)",
-            "var(--npc-muted)",
-            "std",
-            [
-                ("Cell size", "40 × 40 px"),
-                ("RF coverage", "64 pts (64 px gap)"),
-                ("Score path", "Unshifted (0,0)"),
-                ("Compute", "1× pass"),
-            ],
-        ),
-        (
-            388,
-            "Enhanced D1 (±16 px Exact-RF)",
-            "dual_crop = True",
-            "var(--npc-accent-ink)",
-            "var(--npc-accent-ink)",
-            "d1",
-            [
-                ("Cell size", "32 × 32 px"),
-                ("RF coverage", "92 / 100 direct RF"),
-                ("Score path", "Locked (0,0) · 0 drift"),
-                ("Compute", "~3× runtime · 0 VRAM+"),
-            ],
-        ),
-        (
-            752,
-            "D1 + L↔R Merge",
-            "dual_crop = True, lr_merge = True",
-            "var(--npc-cyan)",
-            "var(--npc-cyan)",
-            "d1_lr",
-            [
-                ("Cell size", "32 × 32 px"),
-                ("RF coverage", "100 / 100 direct RF"),
-                ("Score path", "L↔R averaged logit"),
-                ("Compute", "~6× runtime · 0 VRAM+"),
-            ],
-        ),
-    ]
-
-    card_w = 344
-    card_y = 50
-    card_h = 348
-    grid_sz = 180.0
-
-    for x, title, flag, border_col, tag_col, mode, specs in panels:
-        gx = x + (card_w - grid_sz) / 2.0
-        gy = card_y + 62
-        parts.append(
-            f'<rect x="{x}" y="{card_y}" width="{card_w}" height="{card_h}" rx="10" '
-            f'fill="var(--npc-svg-card)" stroke="{border_col}" stroke-width="1.35"/>'
-        )
-        parts.append(
-            f'<text x="{x + 18}" y="{card_y + 28}" fill="var(--npc-ink)" font-size="14" font-weight="600">{html.escape(title)}</text>'
-        )
-        parts.append(
-            f'<text x="{x + 18}" y="{card_y + 46}" class="mono" fill="{tag_col}" font-size="10.8" font-weight="500">{html.escape(flag)}</text>'
-        )
-        # Viewport base frame
-        parts.append(
-            f'<rect x="{gx:.1f}" y="{gy:.1f}" width="{grid_sz:.1f}" height="{grid_sz:.1f}" rx="3" '
-            f'fill="var(--npc-svg-card-alt)" stroke="var(--npc-line)" stroke-width="1.1"/>'
-        )
-
-        if mode == "std":
-            cell_px = grid_sz / 8.0
-            # Highlight 64 px midline gap band (128..192 px)
-            gap_lo = 128.0 * scale
-            gap_w = 64.0 * scale
-            parts.append(
-                f'<rect x="{gx + gap_lo:.2f}" y="{gy:.1f}" width="{gap_w:.2f}" height="{grid_sz:.1f}" '
-                f'fill="var(--npc-svg-warn-soft)" fill-opacity="0.62"/>'
-            )
-            parts.append(
-                f'<rect x="{gx:.1f}" y="{gy + gap_lo:.2f}" width="{grid_sz:.1f}" height="{gap_w:.2f}" '
-                f'fill="var(--npc-svg-warn-soft)" fill-opacity="0.62"/>'
-            )
-            # Uniform 8x8 grid lines
-            for i in range(1, 8):
-                pos = i * cell_px
-                parts.append(
-                    f'<line x1="{gx + pos:.2f}" y1="{gy:.1f}" x2="{gx + pos:.2f}" y2="{gy + grid_sz:.1f}" '
-                    f'stroke="var(--npc-svg-grid)" stroke-width="1"/>'
-                )
-                parts.append(
-                    f'<line x1="{gx:.1f}" y1="{gy + pos:.2f}" x2="{gx + grid_sz:.1f}" y2="{gy + pos:.2f}" '
-                    f'stroke="var(--npc-svg-grid)" stroke-width="1"/>'
-                )
-            # Dashed amber borders for 64 px gap
-            for gp in (128.0 * scale, 192.0 * scale):
-                parts.append(
-                    f'<line x1="{gx + gp:.2f}" y1="{gy:.1f}" x2="{gx + gp:.2f}" y2="{gy + grid_sz:.1f}" '
-                    f'stroke="var(--npc-warn)" stroke-width="1.2" stroke-dasharray="3 3"/>'
-                )
-                parts.append(
-                    f'<line x1="{gx:.1f}" y1="{gy + gp:.2f}" x2="{gx + grid_sz:.1f}" y2="{gy + gp:.2f}" '
-                    f'stroke="var(--npc-warn)" stroke-width="1.2" stroke-dasharray="3 3"/>'
-                )
-            # True AdaptiveMaxPool RF center dots
-            for cx_mm in rf_centers:
-                for cy_mm in rf_centers:
-                    parts.append(
-                        f'<circle cx="{gx + cx_mm * scale:.2f}" cy="{gy + cy_mm * scale:.2f}" r="2" '
-                        f'fill="var(--npc-muted)"/>'
-                    )
-            # Midline gap callout label pill
-            parts.append(
-                f'<rect x="{gx + grid_sz / 2 - 43:.1f}" y="{gy + grid_sz / 2 - 11:.1f}" width="86" height="22" rx="4" '
-                f'fill="var(--npc-surface)" stroke="var(--npc-warn)" stroke-width="1"/>'
-            )
-            parts.append(
-                f'<text x="{gx + grid_sz / 2:.1f}" y="{gy + grid_sz / 2 + 4:.1f}" text-anchor="middle" '
-                f'class="mono" fill="var(--npc-warn)" font-size="10.2" font-weight="600">64 px gap</text>'
-            )
-        else:
-            cell_px = grid_sz / 10.0
-            for xi in range(10):
-                for yi in range(10):
-                    cx0 = gx + xi * cell_px
-                    cy0 = gy + yi * cell_px
-                    if mode == "d1" and (xi, yi) in d1_interpolated:
-                        fill_val = "url(#doc-f5-hatch)"
-                        dot_col = None
-                    elif mode == "d1":
-                        fill_val = "var(--npc-svg-accent-soft)"
-                        dot_col = "var(--npc-accent-ink)"
-                    else:
-                        fill_val = "var(--npc-svg-cyan-soft)"
-                        dot_col = "var(--npc-cyan)"
-                    parts.append(
-                        f'<rect x="{cx0:.2f}" y="{cy0:.2f}" width="{cell_px:.2f}" height="{cell_px:.2f}" '
-                        f'fill="{fill_val}" stroke="var(--npc-svg-grid)" stroke-width="0.9"/>'
-                    )
-                    if dot_col is not None:
-                        parts.append(
-                            f'<circle cx="{cx0 + cell_px / 2:.2f}" cy="{cy0 + cell_px / 2:.2f}" r="1.85" '
-                            f'fill="{dot_col}" opacity="0.88"/>'
-                        )
-            # Re-outline interpolated cells in D1 for immediate visual pop
-            if mode == "d1":
-                for xi, yi in sorted(d1_interpolated):
-                    cx0 = gx + xi * cell_px
-                    cy0 = gy + yi * cell_px
-                    parts.append(
-                        f'<rect x="{cx0 + 0.5:.2f}" y="{cy0 + 0.5:.2f}" width="{cell_px - 1:.2f}" height="{cell_px - 1:.2f}" '
-                        f'fill="none" stroke="var(--npc-warn)" stroke-width="1.25"/>'
-                    )
-
-        # Crisp border around viewport
-        parts.append(
-            f'<rect x="{gx:.1f}" y="{gy:.1f}" width="{grid_sz:.1f}" height="{grid_sz:.1f}" rx="3" '
-            f'fill="none" stroke="{border_col}" stroke-width="1.2"/>'
-        )
-        # Axis labels
-        parts.append(
-            f'<text x="{gx + grid_sz / 2:.1f}" y="{gy + grid_sz + 14:.1f}" text-anchor="middle" '
-            f'class="mono" fill="var(--npc-muted)" font-size="9.8">320 px (patient L↔R)</text>'
-        )
-
-        # Spec rows below grid
-        sy0 = gy + grid_sz + 30
-        parts.append(
-            f'<line x1="{x + 18}" y1="{sy0 - 10}" x2="{x + card_w - 18}" y2="{sy0 - 10}" stroke="var(--npc-line)" stroke-width="1"/>'
-        )
-        for ri, (k, v) in enumerate(specs):
-            ry = sy0 + 6 + ri * 17
-            parts.append(f'<text x="{x + 18}" y="{ry}" fill="var(--npc-muted)" font-size="11">{html.escape(k)}</text>')
-            parts.append(
-                f'<text x="{x + card_w - 18}" y="{ry}" text-anchor="end" class="mono" fill="var(--npc-ink)" font-size="11" font-weight="500">{html.escape(v)}</text>'
-            )
-
-    # Legend bar
-    parts.extend([
-        '<rect x="24" y="410" width="1072" height="32" rx="7" fill="var(--npc-surface-2)" stroke="var(--npc-line)" stroke-width="1"/>',
-        '<rect x="44" y="419" width="14" height="14" rx="2" fill="var(--npc-svg-accent-soft)" stroke="var(--npc-accent-ink)" stroke-width="1"/>',
-        '<text x="65" y="430" fill="var(--npc-muted)" font-size="11">Direct RF cell (D1)</text>',
-        '<rect x="218" y="419" width="14" height="14" rx="2" fill="var(--npc-svg-cyan-soft)" stroke="var(--npc-cyan)" stroke-width="1"/>',
-        '<text x="239" y="430" fill="var(--npc-muted)" font-size="11">Direct RF cell (D1 + L↔R, 100/100)</text>',
-        '<rect x="488" y="419" width="14" height="14" rx="2" fill="url(#doc-f5-hatch)" stroke="var(--npc-warn)" stroke-width="1"/>',
-        '<text x="509" y="430" fill="var(--npc-muted)" font-size="11">Interpolated cell (8 off-diagonal in D1)</text>',
-        '<rect x="780" y="419" width="14" height="14" rx="2" fill="var(--npc-svg-warn-soft)" stroke="var(--npc-warn)" stroke-width="1" stroke-dasharray="2 2"/>',
-        '<text x="801" y="430" fill="var(--npc-muted)" font-size="11">64 px midline gap (8×8)</text>',
-        '<circle cx="988" cy="426" r="3" fill="var(--npc-muted)"/>',
-        '<text x="998" y="430" fill="var(--npc-muted)" font-size="11">Exact RF centre</text>',
-    ])
 
     return _svg_wrap(
         "".join(parts),
         width=1120,
-        height=456,
+        height=638,
         aria_label=(
-            "Three-way comparison of self-attention resolution grids on a 320 by 320 axial slice: "
-            "Standard 8 by 8 with 40 by 40 px cells and a 64 px midline gap, "
-            "Enhanced D1 plus-or-minus 16 px Exact-RF 10 by 10 grid with 92 of 100 direct RF cells "
-            "and 8 off-diagonal interpolated cells, and D1 plus L-R Merge 10 by 10 grid achieving "
-            "100 of 100 direct RF cells."
+            "Top band shows optional L-R mirror merge symmetric test-time augmentation: running rAIdiologist on "
+            "both the original ROI and horizontally flipped ROI, flipping the mirrored heatmap back to true anatomy, "
+            "and averaging both heatmaps and logits 50-50. Bottom band displays three de-identified MRI overlays "
+            "from an illustrative asymmetrical left-dominant NPC case comparing Original pass only (Dice@0.40 0.026, "
+            "centre error 7.8 mm), L-R Mirrored aligned back (Dice@0.40 0.235), and Merged L-R Average "
+            "(Dice@0.40 0.272, 10x overlap, centre error 3.4 mm)."
         ),
-    )
-
-
-def _render_modes_table() -> str:
-    rows = [
-        (
-            "Standard 8×8",
-            "Off / Off",
-            "8×8",
-            "40×40 px",
-            "64 px midline gap",
-            "Unshifted (0,0)",
-            "1× pass",
-            "warn",
-        ),
-        (
-            "Standard + L↔R",
-            "Off / On",
-            "8×8",
-            "40×40 px",
-            "64 px gap (mirrored)",
-            "L↔R averaged logit",
-            "~2× runtime",
-            "warn",
-        ),
-        (
-            "D1 (±16 px Exact-RF)",
-            "On / Off",
-            "10×10",
-            "32×32 px",
-            "92 / 100 direct RF",
-            "Locked (0,0) · 0 drift",
-            "~3× runtime",
-            "accent",
-        ),
-        (
-            "D1 + L↔R Merge",
-            "On / On",
-            "10×10",
-            "32×32 px",
-            "100 / 100 direct RF",
-            "L↔R averaged logit",
-            "~6× runtime",
-            "ok",
-        ),
-    ]
-    body_rows = "".join(
-        f'<tr>'
-        f'<td><strong>{html.escape(name)}</strong></td>'
-        f'<td class="npc-docs-mono muted">{html.escape(flags)}</td>'
-        f'<td class="npc-docs-mono">{html.escape(grid)}</td>'
-        f'<td class="npc-docs-mono">{html.escape(cell)}</td>'
-        f'<td><span class="npc-docs-badge {badge}">{html.escape(cov)}</span></td>'
-        f'<td class="muted">{html.escape(score)}</td>'
-        f'<td class="npc-docs-mono muted">{html.escape(cost)}</td>'
-        f'</tr>'
-        for name, flags, grid, cell, cov, score, cost, badge in rows
-    )
-    return _compact_html(
-        '<div class="npc-docs-table-wrap"><table class="npc-docs-table">'
-        '<thead><tr>'
-        '<th>Inference mode</th>'
-        '<th>D1 / L↔R</th>'
-        '<th>Grid</th>'
-        '<th>Cell size</th>'
-        '<th>Receptive-field coverage</th>'
-        '<th>Score path</th>'
-        '<th>Relative cost</th>'
-        '</tr></thead>'
-        f'<tbody>{body_rows}</tbody>'
-        '</table></div>'
     )
 
 
@@ -1363,18 +1248,19 @@ def render_docs_page(*, on_back: Callable[[], None], has_outcomes: bool = False,
 
     hero_html = _compact_html(
         '<div class="npc-docs-hero">'
-        '<div class="npc-docs-kicker">Architecture & clinical interpretation guide</div>'
+        '<div class="npc-docs-kicker">Architecture &amp; clinical interpretation guide</div>'
         '<div class="npc-docs-title" role="heading" aria-level="2">How the NPC Detection Pipeline works</div>'
         '<p class="npc-docs-lead">'
         'A visual walkthrough of every stage from raw T2-weighted fat-suppressed MRI to tumour localisation, '
-        'Transformer malignancy scoring, and self-attention visualisation inside the PACS viewer. '
+        'Transformer malignancy scoring, self-attention visualisation, and optional L↔R mirror merge. '
         'All figures render offline using your active display theme.'
         '</p>'
         '<div class="npc-docs-nav">'
         '<a href="#sec-overview"><span class="npc-docs-nav-num">01</span>Pipeline overview</a>'
-        '<a href="#sec-preprocess"><span class="npc-docs-nav-num">02</span>Normalise &amp; localise</a>'
+        '<a href="#sec-prep"><span class="npc-docs-nav-num">02</span>Normalise &amp; localise</a>'
         '<a href="#sec-decision"><span class="npc-docs-nav-num">03</span>Screening decision</a>'
         '<a href="#sec-attention"><span class="npc-docs-nav-num">04</span>Self-attention maps</a>'
+        '<a href="#sec-enhancement"><span class="npc-docs-nav-num">05</span>L↔R Mirror Merge</a>'
         '</div>'
         '</div>'
     )
@@ -1432,7 +1318,7 @@ def render_docs_page(*, on_back: Callable[[], None], has_outcomes: bool = False,
     # Section 2: Preprocessing & Tumour Localisation
     st.markdown(
         _compact_html(
-            '<div id="sec-preprocess" class="npc-docs-section">'
+            '<div id="sec-prep" class="npc-docs-section">'
             '<div class="npc-docs-sec-head">'
             '<span class="npc-docs-sec-num">02</span>'
             '<div class="npc-docs-sec-title">Preprocessing &amp; tumour localisation</div>'
@@ -1458,7 +1344,7 @@ def render_docs_page(*, on_back: Callable[[], None], has_outcomes: bool = False,
         unsafe_allow_html=True,
     )
 
-    # Section 3: How the Screening Decision Is Derived
+    # Section 3: How the Screening Decision Is Derived (Core path only)
     st.markdown(
         _compact_html(
             '<div id="sec-decision" class="npc-docs-section">'
@@ -1483,32 +1369,25 @@ def render_docs_page(*, on_back: Callable[[], None], has_outcomes: bool = False,
         _figure_card(
             build_discrimination_decision_svg(),
             "Fig 3",
-            "Hybrid 2.5D CNN + 20-layer Transformer scoring path with a single [CLS] query token (1 + 1,536 tokens) "
-            "and optional L↔R mirror logit averaging.",
+            "Core rAIdiologist scoring path using a single [CLS] query token (1 + 1,536 tokens) and a 50% decision threshold.",
         ),
         unsafe_allow_html=True,
     )
     st.markdown(
         _compact_html(
-            '<div class="npc-docs-grid-2">'
             '<div class="npc-docs-card">'
             '<div class="npc-docs-card-title">Threshold &amp; borderline caution band</div>'
             '<p class="npc-docs-card-text">Scores at or above <strong>50%</strong> are labelled <strong>Suspicious</strong>; '
             'scores below <strong>50%</strong> are labelled <strong>Not suspicious</strong>. Cases falling between '
             '<strong>40% and 60%</strong> display a borderline caution badge to prompt closer radiologist review.</p>'
             '</div>'
-            '<div class="npc-docs-card">'
-            '<div class="npc-docs-card-title">Optional L↔R mirror merge (symmetric TTA)</div>'
-            '<p class="npc-docs-card-text">Evaluates both the original and patient left-right mirrored ROI, averaging '
-            'their logits before applying sigmoid. This reduces laterality bias and airway edge false positives '
-            'with zero extra VRAM.</p>'
-            '</div>'
-            '</div>'
+            '<p class="npc-docs-xref">For symmetric scoring and improved heatmap consistency on asymmetrical tumours, '
+            'see the optional <a href="#sec-enhancement">L↔R Mirror Merge (Section 05)</a>.</p>'
         ),
         unsafe_allow_html=True,
     )
 
-    # Section 4: How the Self-Attention Map Is Built
+    # Section 4: How the Self-Attention Map Is Built (Rich visual flow, no dense option specs)
     st.markdown(
         _compact_html(
             '<div id="sec-attention" class="npc-docs-section">'
@@ -1517,11 +1396,10 @@ def render_docs_page(*, on_back: Callable[[], None], has_outcomes: bool = False,
             '<div class="npc-docs-sec-title">How the self-attention map is built</div>'
             '</div>'
             '<p class="npc-docs-body">'
-            'At inference time, each of the 20 Transformer layers records the attention row from the '
-            '<strong><code>[CLS]</code> query token to the 1,536 spatial patch tokens</strong> (averaged across 32 heads). '
-            'Those weights are reshaped back to <code>8 × 8 × 24</code> patch space, reduced by <strong>Mean</strong>, '
-            '<strong>Max</strong>, or a <strong>single layer (0–19)</strong>, resampled to <code>320 × 320 × 25</code>, '
-            'and scaled <strong>min-max per case</strong> to <code>[0, 255]</code> inside the PACS viewer.'
+            'Each of the 20 Transformer layers in Fig 3 records how strongly the single <strong><code>[CLS]</code> '
+            'query token</strong> attends to every spatial patch token across all 24 slices (averaged over 32 heads). '
+            'Folding those 1D weights back into 3D axial patch space and smoothly upsampling onto the MRI highlights '
+            'the exact anatomy that informed the screening score.'
             '</p>'
             '</div>'
         ),
@@ -1531,45 +1409,72 @@ def render_docs_page(*, on_back: Callable[[], None], has_outcomes: bool = False,
         _figure_card(
             build_attention_pipeline_svg(),
             "Fig 4",
-            "Extraction, 3D reshaping, layer reduction, resampling, and client-side Turbo, Inferno, or JET LUT overlay.",
+            "Visual extraction of [CLS]→Patch attention weights directly from Fig 3's Transformer block, "
+            "3D folding across axial slices, layer reduction (Mean / Max / Layer k), and smooth MRI overlay.",
         ),
         unsafe_allow_html=True,
     )
-    st.markdown(
-        _compact_html(
-            '<p class="npc-docs-body">'
-            'Because <code>SWRAN_Block</code> applies five stride-2 pools on a <code>320 × 320</code> slice '
-            '(producing a <code>10 × 10</code> feature grid), PyTorch <code>AdaptiveMaxPool(10 → 8)</code> places '
-            'receptive-field centres at <code>[32, 64, 96, 128, 192, 224, 256, 288]</code> px—leaving a '
-            '<strong>64 px gap across the midline</strong> in standard single-pass inference. '
-            '<strong>Enhanced D1 (±16 px Exact-RF)</strong> closes that gap using two replicate-padded shifted passes '
-            'while locking the malignancy probability to the validated unshifted <code>(0, 0)</code> pass.'
-            '</p>'
-        ),
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        _figure_card(
-            build_attention_modes_svg(),
-            "Fig 5",
-            "Comparison of Standard 8×8, Enhanced D1 (±16 px Exact-RF, 92/100 direct RF cells), "
-            "and D1 + L↔R Merge (100/100 direct RF cells) on a 320×320 axial slice.",
-        ),
-        unsafe_allow_html=True,
-    )
-    st.markdown(_render_modes_table(), unsafe_allow_html=True)
-
     st.markdown(
         _compact_html(
             '<div class="npc-docs-callout">'
             '<div>'
             '<div class="npc-docs-callout-title">Reading attention maps safely</div>'
             '<p class="npc-docs-callout-text">'
-            'Self-attention colours are min-max normalised independently for each case and never depend on the '
-            'malignancy probability. A bright red region in a low-score scan marks where the model looked most '
-            'closely inside that scan—not absolute tumour suspicion. Toggle <strong>Show attention resolution grid</strong> '
-            'inside the viewer&rsquo;s <em>Attention Display Option</em> drawer to inspect the exact RF lattice.'
+            'Self-attention colours are scaled <strong>min-max per case</strong> to <code>[0, 255]</code> and never '
+            'depend on the malignancy probability: a bright hotspot in a low-score scan shows where the model looked '
+            'most closely inside that case, not absolute tumour risk. Optional <strong>Enhanced D1</strong> refines '
+            'midline coverage while keeping the score unchanged; toggle <strong>Show attention resolution grid</strong> '
+            'inside the viewer&rsquo;s <em>Attention Display Option</em> drawer to inspect the underlying patch grid.'
             '</p>'
+            '</div>'
+            '</div>'
+        ),
+        unsafe_allow_html=True,
+    )
+
+    # Section 5: Performance Enhancement Option — L<->R Mirror Merge
+    st.markdown(
+        _compact_html(
+            '<div id="sec-enhancement" class="npc-docs-section">'
+            '<div class="npc-docs-sec-head">'
+            '<span class="npc-docs-sec-num">05</span>'
+            '<div class="npc-docs-sec-title">Performance enhancement option: L↔R mirror merge</div>'
+            '</div>'
+            '<p class="npc-docs-body">'
+            'Nasopharyngeal carcinoma often presents asymmetrically across the midline. When enabled in the '
+            '<strong>Advanced</strong> expander, <strong>L↔R mirror merge</strong> runs the model on both the original '
+            'ROI and its horizontal left-right mirror, flips the mirrored heatmap back into true patient anatomy, '
+            'and averages both heatmaps and logits 50/50. In asymmetrical cases where a single pass under-activates '
+            'on the lesion, mirroring recovers strong, well-centred attention on the diseased side.'
+            '</p>'
+            '</div>'
+        ),
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        _figure_card(
+            build_lr_mirror_svg(),
+            "Fig 5",
+            "Top: Two-pass L↔R mirror merge workflow with flip-back alignment before 50/50 averaging. "
+            "Bottom: De-identified asymmetrical NPC case showing improved lesion overlap (Dice@0.40: 0.026 → 0.272) "
+            "and localisation accuracy (centre error: 7.8 mm → 3.4 mm) without smearing onto healthy contralateral tissue.",
+        ),
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        _compact_html(
+            '<div class="npc-docs-grid-2">'
+            '<div class="npc-docs-card">'
+            '<div class="npc-docs-card-title">More reliable heatmaps &amp; scores</div>'
+            '<p class="npc-docs-card-text">Averaging original and mirrored passes cancels unilateral laterality bias '
+            'and suppresses spurious peaks along airway margins, producing steadier malignancy probabilities and '
+            'more dependable visual localisation across left- and right-sided tumours.</p>'
+            '</div>'
+            '<div class="npc-docs-card">'
+            '<div class="npc-docs-card-title">Preserves true tumour asymmetry</div>'
+            '<p class="npc-docs-card-text">Because the mirrored heatmap is <strong>flipped back to true anatomy</strong> '
+            'before 50/50 averaging, focal unilateral lesions stay locked on the diseased side rather than blurring '
+            'across the midline. Runs sequentially in <strong>~2× discriminator time</strong> with zero extra VRAM.</p>'
             '</div>'
             '</div>'
         ),
@@ -1592,7 +1497,7 @@ def get_all_svg_builders() -> tuple[Callable[[], str], ...]:
         build_preprocess_localise_svg,
         build_discrimination_decision_svg,
         build_attention_pipeline_svg,
-        build_attention_modes_svg,
+        build_lr_mirror_svg,
     )
 
 
