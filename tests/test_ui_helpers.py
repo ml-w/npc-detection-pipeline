@@ -1050,4 +1050,165 @@ class TestHeaderDesignAndResponsiveControls:
         assert not np.array_equal(img_grid_orig, img_grid_d1)
 
 
+# --------------------------------------------------------------------------------------------------
+# Illustrated Documentation ("How it works") Page
+# --------------------------------------------------------------------------------------------------
+class TestDocsPage:
+    def test_header_docs_button_css_and_no_full_width(self):
+        base = app_streamlit.BASE_CSS
+        assert ".st-key-docs_btn button" in base
+        assert '.st-key-docs_btn [data-testid="stButton"]' in base
+
+        match = re.search(r"@media\s*\(max-width:\s*960px\)\s*\{([\s\S]*?)\n\}", base)
+        assert match is not None
+        narrow = match.group(1)
+        assert '.st-key-docs_btn button [data-testid="stMarkdownContainer"]' in narrow
+        assert ".st-key-docs_btn button," in narrow
+
+        src = inspect.getsource(app_streamlit._render_header)
+        assert 'key="docs_btn"' in src
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "button"
+                and any(
+                    kw.arg == "key" and isinstance(kw.value, ast.Constant) and kw.value.value == "docs_btn"
+                    for kw in node.keywords
+                )
+            ):
+                assert all(
+                    not (
+                        kw.arg == "use_container_width"
+                        and isinstance(kw.value, ast.Constant)
+                        and kw.value.value is True
+                    )
+                    for kw in node.keywords
+                ), "Do not pass use_container_width=True on docs_btn"
+
+    def test_docs_page_offline_svg_integrity_and_unique_defs_ids(self):
+        import docs_page
+
+        src = (UI_DIR / "docs_page.py").read_text(encoding="utf-8")
+        assert "http://" not in src
+        assert "https://" not in src
+
+        builders = docs_page.get_all_svg_builders()
+        assert len(builders) == 5
+
+        all_ids: list[str] = []
+        for fn in builders:
+            svg = fn()
+            assert svg.startswith('<svg class="npc-doc-svg" ')
+            assert "viewBox=" in svg
+            assert "role=\"img\"" in svg
+            assert "aria-label=" in svg
+            assert "http://" not in svg
+            assert "https://" not in svg
+            assert "\n\n" not in svg
+            assert svg.endswith("</svg>")
+            all_ids.extend(re.findall(r'\bid="([^"]+)"', svg))
+
+        # No duplicate SVG <defs> IDs across the 5 inline figures or brand mark
+        brand_ids = re.findall(r'\bid="([^"]+)"', app_streamlit._brand_mark_svg())
+        combined = all_ids + brand_ids
+        assert len(combined) == len(set(combined)), f"Duplicate SVG IDs found: {combined}"
+
+    def test_docs_page_strict_omission_of_confidence_token(self):
+        import docs_page
+
+        forbidden_re = re.compile(
+            r"conf_token|confidence[\s_-]+token|confidence[\s_-]+query|conf_rnn|conf_cnn|"
+            r"confidence[\s_-]+branch|\bL\s*\+\s*2\b|\+\s*2\s+tokens?",
+            re.IGNORECASE,
+        )
+        src = (UI_DIR / "docs_page.py").read_text(encoding="utf-8")
+        match_src = forbidden_re.search(src)
+        assert match_src is None, f"Forbidden token reference in docs_page.py: {match_src.group(0)!r}"
+
+        for fn in docs_page.get_all_svg_builders():
+            svg = fn()
+            match_svg = forbidden_re.search(svg)
+            assert match_svg is None, f"Forbidden token reference in {fn.__name__}: {match_svg.group(0)!r}"
+
+    def test_apptest_docs_navigation_and_state_preservation(self, monkeypatch):
+        from streamlit.testing.v1 import AppTest
+        from inference_api import CaseOutcome, InferenceResult
+
+        monkeypatch.delenv("NPC_UPLOAD_ROOT", raising=False)
+        at = AppTest.from_file(str(UI_DIR / "app_streamlit.py"))
+        at.run(timeout=15)
+        assert not at.exception
+
+        docs_btns = [b for b in at.button if b.key == "docs_btn"]
+        assert len(docs_btns) == 1
+        assert docs_btns[0].label == "Docs"
+
+        # Seed loaded case results and confirm consulting Docs preserves them
+        fake_res = InferenceResult(
+            case_id="NPC_KEEP",
+            score=0.81,
+            decision=True,
+            device="cpu",
+            input_kind="nifti",
+            normalized=True,
+            raw_outputs=[1.45, 0.5, 1.2],
+            elapsed_s=1.0,
+            input_hash="keep_hash",
+            dual_crop=False,
+            lr_merge=False,
+            volume=np.zeros((16, 16, 2), dtype=np.float32),
+            attention=np.zeros((2, 16, 16, 2), dtype=np.float32),
+        )
+        fake_outcomes = [CaseOutcome(name="keep.nii.gz", result=fake_res)]
+        at.session_state["outcomes"] = fake_outcomes
+        at.session_state["run_id"] = "keep_run"
+
+        docs_btns[0].click()
+        at.run(timeout=15)
+        assert not at.exception
+        assert at.session_state["page"] == "docs"
+        assert at.query_params.get("page") == ["docs"]
+        assert at.session_state["outcomes"] == fake_outcomes
+        assert at.session_state["run_id"] == "keep_run"
+
+        all_md = "\n".join(m.value for m in at.markdown)
+        assert "How the NPC Detection Pipeline works" in all_md
+        assert all_md.count('<svg class="npc-doc-svg"') == 5
+        assert "Active case results preserved" in all_md
+        assert "D1 + L↔R Merge" in all_md
+
+        # Header button swaps to "Screening"
+        hdr_btns_docs = [b for b in at.button if b.key == "docs_btn"]
+        assert len(hdr_btns_docs) == 1
+        assert hdr_btns_docs[0].label == "Screening"
+
+        # Return via top back button on Docs page
+        back_top = [b for b in at.button if b.key == "docs_back_top_btn"]
+        assert len(back_top) == 1
+        back_top[0].click()
+        at.run(timeout=15)
+        assert not at.exception
+        assert at.session_state["page"] == "app"
+        assert "page" not in at.query_params
+        assert at.session_state["outcomes"] == fake_outcomes
+        assert at.session_state["run_id"] == "keep_run"
+
+    def test_apptest_query_param_opens_docs_directly(self, monkeypatch):
+        from streamlit.testing.v1 import AppTest
+
+        monkeypatch.delenv("NPC_UPLOAD_ROOT", raising=False)
+        at = AppTest.from_file(str(UI_DIR / "app_streamlit.py"))
+        at.query_params["page"] = "docs"
+        at.run(timeout=15)
+        assert not at.exception
+        assert at.session_state["page"] == "docs"
+
+        all_md = "\n".join(m.value for m in at.markdown)
+        assert "How the NPC Detection Pipeline works" in all_md
+        assert all_md.count('<svg class="npc-doc-svg"') == 5
+
+
+
 

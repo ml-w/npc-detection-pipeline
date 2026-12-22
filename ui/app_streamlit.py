@@ -53,6 +53,7 @@ from inference_api import (  # noqa: E402
     run_inference_batch,
 )
 from visualization import apply_jet_colormap, draw_contour  # noqa: E402
+from docs_page import render_docs_page  # noqa: E402
 
 try:
     from pacs_series_server import clear_pacs_store, compute_attention_grid, register_pacs_case  # noqa: E402
@@ -103,6 +104,18 @@ BASE_CSS = """
   --npc-warn: #FBBF24;
   --npc-warn-bg: #2D2412;
   --npc-track: #252B3B;
+  --npc-cyan: #00E5FF;
+  --npc-svg-grid: #2D3548;
+  --npc-svg-card: #171B24;
+  --npc-svg-card-alt: #1C212D;
+  --npc-svg-accent-soft: #221E3A;
+  --npc-svg-cyan-soft: #102B36;
+  --npc-svg-warn-soft: #312611;
+  --npc-svg-pos-soft: #341A20;
+  --npc-svg-neg-soft: #122D24;
+  --npc-svg-mri-bg: #1B212D;
+  --npc-svg-mri-mid: #2C3548;
+  --npc-svg-mri-hi: #4A556E;
   color-scheme: dark;
 }
 
@@ -236,6 +249,8 @@ h1, h2, h3, h4 {
 .st-key-npc_header_actions > [data-testid="stElementContainer"],
 .st-key-npc_header_actions > .st-key-clear_cache_action,
 .st-key-clear_cache_action [data-testid="stElementContainer"],
+.st-key-docs_btn [data-testid="stButton"],
+.st-key-docs_btn [data-testid="stTooltipHoverTarget"],
 .st-key-theme_btn [data-testid="stButton"],
 .st-key-theme_btn [data-testid="stTooltipHoverTarget"],
 .st-key-clear_cache_action [data-testid="stPopover"],
@@ -243,6 +258,7 @@ h1, h2, h3, h4 {
   width: auto !important;
   flex: 0 0 auto !important;
 }
+.st-key-docs_btn button,
 .st-key-theme_btn button,
 .st-key-clear_cache_action [data-testid="stPopoverButton"] {
   display: inline-flex !important;
@@ -262,18 +278,22 @@ h1, h2, h3, h4 {
   white-space: nowrap !important;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease !important;
 }
+.st-key-docs_btn button:hover,
 .st-key-theme_btn button:hover,
 .st-key-clear_cache_action [data-testid="stPopoverButton"]:hover {
   background: var(--npc-surface-2) !important;
   border-color: var(--npc-muted) !important;
   color: var(--npc-ink) !important;
 }
+.st-key-docs_btn button:focus-visible,
 .st-key-theme_btn button:focus-visible,
 .st-key-clear_cache_action [data-testid="stPopoverButton"]:focus-visible {
   outline: 2px solid var(--npc-accent-ink) !important;
   outline-offset: 2px !important;
   box-shadow: none !important;
 }
+.st-key-docs_btn button [data-testid="stMarkdownContainer"] *,
+.st-key-docs_btn button [data-testid="stIconMaterial"],
 .st-key-theme_btn button [data-testid="stMarkdownContainer"] *,
 .st-key-theme_btn button [data-testid="stIconMaterial"],
 .st-key-clear_cache_action [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"] *,
@@ -282,6 +302,7 @@ h1, h2, h3, h4 {
   color: var(--npc-ink) !important;
   white-space: nowrap !important;
 }
+.st-key-docs_btn button [data-testid="stMarkdownContainer"] p,
 .st-key-theme_btn button [data-testid="stMarkdownContainer"] p,
 .st-key-clear_cache_action [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"] p {
   font-size: 0.84rem !important;
@@ -312,6 +333,7 @@ h1, h2, h3, h4 {
   .npc-subtitle {
     font-size: 0.82rem !important;
   }
+  .st-key-docs_btn button [data-testid="stMarkdownContainer"],
   .st-key-theme_btn button [data-testid="stMarkdownContainer"],
   .st-key-clear_cache_action [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"] {
     display: none !important;
@@ -321,13 +343,16 @@ h1, h2, h3, h4 {
   .st-key-clear_cache_action [data-testid="stPopoverButton"] > svg {
     display: none !important;
   }
+  .st-key-docs_btn button > span,
   .st-key-theme_btn button > span,
   .st-key-clear_cache_action [data-testid="stPopoverButton"] > span,
+  .st-key-docs_btn button [data-testid="stIconMaterial"],
   .st-key-theme_btn button [data-testid="stIconMaterial"],
   .st-key-clear_cache_action [data-testid="stPopoverButton"] [data-testid="stIconMaterial"] {
     margin: 0 !important;
     padding: 0 !important;
   }
+  .st-key-docs_btn button,
   .st-key-theme_btn button,
   .st-key-clear_cache_action [data-testid="stPopoverButton"] {
     min-width: 40px !important;
@@ -340,8 +365,16 @@ h1, h2, h3, h4 {
 }
 
 @media (max-width: 600px) {
+  .block-container {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
   .npc-header {
     gap: 8px;
+  }
+  [data-testid="stMarkdownContainer"] .npc-title,
+  .npc-title {
+    font-size: 1.05rem !important;
   }
   [data-testid="stMarkdownContainer"] .npc-ruo-badge,
   .npc-ruo-badge {
@@ -668,6 +701,18 @@ LIGHT_CSS = """
   --npc-warn: #B54708;
   --npc-warn-bg: #FFFAEB;
   --npc-track: #E5E9F2;
+  --npc-cyan: #0369A1;
+  --npc-svg-grid: #D5DCE8;
+  --npc-svg-card: #FFFFFF;
+  --npc-svg-card-alt: #F4F6FA;
+  --npc-svg-accent-soft: #EFEBF9;
+  --npc-svg-cyan-soft: #E0F2FE;
+  --npc-svg-warn-soft: #FEF3C7;
+  --npc-svg-pos-soft: #FEE2E2;
+  --npc-svg-neg-soft: #D1FAE5;
+  --npc-svg-mri-bg: #E6EBF3;
+  --npc-svg-mri-mid: #C9D3E4;
+  --npc-svg-mri-hi: #9BAAC4;
   color-scheme: light;
 }
 .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] { background: var(--npc-bg) !important; }
@@ -1145,6 +1190,7 @@ def _clear_case_state(clear_scan: bool = True) -> None:
         "dicom_zip_cache",
         "pacs_push_status",
         "last_run_series_uid",
+        "_docs_preserved_outcomes",
     ):
         st.session_state.pop(key, None)
     if clear_scan:
@@ -1617,6 +1663,25 @@ def _flip_theme() -> None:
         st.query_params.pop("theme", None)
 
 
+def _open_docs() -> None:
+    st.session_state["page"] = "docs"
+    st.query_params["page"] = "docs"
+    if st.session_state.get("outcomes"):
+        st.session_state["_docs_preserved_outcomes"] = True
+
+
+def _close_docs() -> None:
+    st.session_state["page"] = "app"
+    st.query_params.pop("page", None)
+
+
+def _toggle_docs() -> None:
+    if st.session_state.get("page") == "docs":
+        _close_docs()
+    else:
+        _open_docs()
+
+
 # ============================================================================================================
 # Viewer (PACS client-memory component + legacy static fallback)
 # ============================================================================================================
@@ -1715,7 +1780,7 @@ def render_viewer(res, rid: str) -> None:
 # ============================================================================================================
 # Main Streamlit page
 # ============================================================================================================
-def _render_header(has_outcomes: bool) -> None:
+def _render_header(has_outcomes: bool, *, is_docs: bool = False) -> None:
     is_dark = st.session_state["theme"] == "dark"
     with st.container(key="npc_header_bar"):
         head_col, util_col = st.columns([8, 4], vertical_alignment="center")
@@ -1731,6 +1796,17 @@ def _render_header(has_outcomes: bool) -> None:
             )
         with util_col:
             with st.container(key="npc_header_actions"):
+                st.button(
+                    "Screening" if is_docs else "Docs",
+                    icon=":material/arrow_back:" if is_docs else ":material/menu_book:",
+                    on_click=_toggle_docs,
+                    key="docs_btn",
+                    help=(
+                        "Return to the NPC screening workspace (preserves loaded results)."
+                        if is_docs
+                        else "Read the illustrated guide explaining how the NPC pipeline works."
+                    ),
+                )
                 st.button(
                     "Light" if is_dark else "Dark",
                     icon=":material/light_mode:" if is_dark else ":material/dark_mode:",
@@ -1772,7 +1848,7 @@ def _render_header(has_outcomes: bool) -> None:
                             st.session_state["pending_toast"] = f"All caches cleared ({n_removed} temp dir(s) removed)."
                             st.rerun()
 
-    if not has_outcomes:
+    if not has_outcomes and not is_docs:
         steps = "".join(
             f'<div class="npc-step"><span class="n">{n}</span><span class="t">{t}</span>'
             f'<span class="d">{d}</span></div>'
@@ -2481,13 +2557,26 @@ def main() -> None:
     if "theme" not in st.session_state:
         st.session_state["theme"] = "light" if st.query_params.get("theme") == "light" else "dark"
 
+    if "page" not in st.session_state:
+        st.session_state["page"] = "docs" if st.query_params.get("page") == "docs" else "app"
+
     st.markdown(BASE_CSS + (LIGHT_CSS if st.session_state["theme"] == "light" else ""), unsafe_allow_html=True)
 
     if pending_toast := st.session_state.pop("pending_toast", None):
         st.toast(pending_toast)
 
     outcomes = st.session_state.get("outcomes")
-    _render_header(has_outcomes=bool(outcomes))
+    is_docs = st.session_state.get("page") == "docs"
+    _render_header(has_outcomes=bool(outcomes), is_docs=is_docs)
+
+    if is_docs:
+        render_docs_page(
+            on_back=_close_docs,
+            has_outcomes=bool(outcomes),
+            theme=st.session_state["theme"],
+        )
+        _footer()
+        return
 
     st.markdown('<div class="npc-section">Case</div>', unsafe_allow_html=True)
     upload_root = os.environ.get("NPC_UPLOAD_ROOT")
@@ -2526,6 +2615,7 @@ def main() -> None:
                     help="Path to a folder or file inside NPC_UPLOAD_ROOT.",
                 )
                 if server_path.strip():
+                    st.session_state.pop("_docs_preserved_outcomes", None)
                     server_files, server_err = _resolve_server_path(server_path.strip())
                     if server_err:
                         scan["error"] = server_err
@@ -2533,7 +2623,9 @@ def main() -> None:
                     else:
                         scan = _scan_server_files(server_files)
                 else:
-                    if st.session_state.get("scan") or st.session_state.get("outcomes") or st.session_state.get("error"):
+                    if not st.session_state.get("_docs_preserved_outcomes") and (
+                        st.session_state.get("scan") or st.session_state.get("outcomes") or st.session_state.get("error")
+                    ):
                         _clear_case_state(clear_scan=True)
             else:
                 folder_mode = up_mode == "Folder"
@@ -2547,9 +2639,12 @@ def main() -> None:
                     key=f"uploader_{up_mode}_{nonce}",
                 )
                 if uploads:
+                    st.session_state.pop("_docs_preserved_outcomes", None)
                     scan = _scan_uploads(uploads)
                 else:
-                    if st.session_state.get("scan") or st.session_state.get("outcomes") or st.session_state.get("error"):
+                    if not st.session_state.get("_docs_preserved_outcomes") and (
+                        st.session_state.get("scan") or st.session_state.get("outcomes") or st.session_state.get("error")
+                    ):
                         _clear_case_state(clear_scan=True)
 
             if scan.get("kind") != "dicom" and (up_mode == "Files" or scan.get("kind") == "nifti"):

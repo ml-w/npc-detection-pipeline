@@ -5,7 +5,7 @@ Two front-ends over one shared module, `inference_api.py`.
 | App | What it shows |
 |-----|---------------|
 | `app_gradio.py` | Quick score UI: upload -> malignancy probability (`%`), decision, and runtime/warnings |
-| `app_streamlit.py` | Clinical-style PACS viewer (dark-first default with Light toggle, no sidebar): inline normalisation controls, batch KPIs + clickable summary table + CSV export, enriched result card (lesion volume in cm³, DICOM metadata, 40–60% borderline zone cue), lazy NIfTI/PDF/ZIP exports, and a 60 fps client-memory PACS volume & attention viewer (`ui/pacs_viewer/`). Run from `ui/` so `.streamlit/config.toml` is used |
+| `app_streamlit.py` | Clinical-style PACS viewer (dark-first default with Light toggle, no sidebar): inline normalisation controls, batch KPIs + clickable summary table + CSV export, enriched result card (lesion volume in cm³, DICOM metadata, 40–60% borderline zone cue), lazy NIfTI/PDF/ZIP exports, an illustrated offline Documentation ("How it works") page (`ui/docs_page.py`), and a 60 fps client-memory PACS volume & attention viewer (`ui/pacs_viewer/`). Run from `ui/` so `.streamlit/config.toml` is used |
 
 Input is auto-detected: one or more NIfTI files (each file is one case), or a DICOM series (files, folder or `.zip`).
 DICOM is always converted and Nyul-normalised (shown as a read-only badge once detected). For NIfTI, the inline
@@ -35,6 +35,7 @@ a new run clears previous results so stale patient outputs never stay visible.
 
 * **Dark-first PACS theme** - `ui/.streamlit/config.toml` sets `base = "dark"` (`#11141B` background, `#171B24`
   surfaces, `#EEF0F6` primary text, `#6C5EC2` accent) for reading-room contrast and native widget styling.
+* **Docs ("How it works")** - located in the top-right utility bar next to the theme toggle (also directly reachable via `?page=docs`). Opens the offline illustrated guide (`ui/docs_page.py`) with theme-aware SVG diagrams explaining the end-to-end pipeline, Nyul/spatial normalisation, 3-stage localisation, `rAIdiologist` Transformer decision derivation, and self-attention resolution grids (`8×8`, `D1`, and `D1 + L↔R Merge`). Switching to Docs and back preserves any loaded case results.
 * **Light / Dark toggle** - located in the top-right utility bar (persists across reloads via `?theme=light`).
 * **Clear caches** - located next to the theme toggle as a confirmation popover (`Clear caches` -> `Confirm clear`).
   Clears Streamlit caches, in-memory model/inference/hash/PACS series caches, the disk preprocessing cache, active upload/scan
