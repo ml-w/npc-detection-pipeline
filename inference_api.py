@@ -82,6 +82,11 @@ class DicomSeries:
     n_files: int
     files: List[Path]                    # in SimpleITK reading order
     is_t2w_fs: bool                      # T2-weighted fat-saturated, see _is_t2w_fs
+    t2w_fs_score: float = 0.0
+    rank_tier: str = "unlikely"
+    rank_reasons: List[str] = field(default_factory=list)
+    plane: str = "unknown"
+    is_post_contrast: bool = False
 
 
 @dataclass
@@ -544,6 +549,19 @@ def _dicom_tags(path: Path) -> Dict[str, str]:
         "PatientAge": get("0010|1010"),
         "StudyDate": get("0008|0020"),
         "StationName": get("0008|1010"),
+        # Tier-2 physics / geometry tags for series ranking
+        "ImageOrientationPatient": get("0020|0037"),
+        "EchoTime": get("0018|0081"),
+        "RepetitionTime": get("0018|0080"),
+        "ScanOptions": get("0018|0022"),
+        "ScanningSequence": get("0018|0020"),
+        "SequenceVariant": get("0018|0021"),
+        "ImageType": get("0008|0008"),
+        "ContrastBolusAgent": get("0018|0010"),
+        "ContrastBolusRoute": get("0018|1040"),
+        "SliceThickness": get("0018|0050"),
+        "PixelSpacing": get("0028|0030"),
+        "NumberOfFrames": get("0028|0008"),
     }
 
 
@@ -568,6 +586,11 @@ def list_dicom_series(paths: Sequence[Union[str, Path]], scratch: Path) -> List[
         from pacs.dixon import extract_dixon_water_series
     except ImportError:
         extract_dixon_water_series = None
+    try:
+        from pacs.series_ranking import rank_series, score_t2w_fs_series
+    except ImportError:
+        rank_series = None
+        score_t2w_fs_series = None
 
     for idx, uid in enumerate(uids):
         try:
@@ -579,29 +602,67 @@ def list_dicom_series(paths: Sequence[Union[str, Path]], scratch: Path) -> List[
             logger.warning("Skipping unreadable DICOM series %s: %s", uid, exc)
             continue
         series_files = [files[int(Path(n).stem)] for n in names]
-        is_t2w_fs = _is_t2w_fs(tags["description"], tags["protocol"])
+        dixon_water_extracted = False
         if extract_dixon_water_series is not None:
             try:
                 dixon_res = extract_dixon_water_series(series_files, scratch / f"dixon_water_{idx}")
                 if dixon_res.extracted and dixon_res.files:
                     series_files = list(dixon_res.files)
-                    desc_text = " ".join(t for t in (tags["description"], tags["protocol"]) if t)
-                    if _T2_RE.search(desc_text) and not _NEGATED_FAT_SAT_RE.search(desc_text):
-                        is_t2w_fs = True
+                    dixon_water_extracted = True
+                    # Re-read tags from an extracted water slice so ImageType reflects water, not Fat/IP/OP.
+                    try:
+                        tags = _dicom_tags(series_files[0])
+                    except (RuntimeError, OSError):
+                        pass
             except Exception as exc:
                 logger.debug("DIXON water extraction skipped for series %s: %s", uid, exc)
+        if score_t2w_fs_series is not None:
+            rank_tags = dict(tags)
+            rank_tags["n_files"] = len(series_files)
+            rank_tags["is_dixon_water_extracted"] = dixon_water_extracted
+            rank_res = score_t2w_fs_series(rank_tags)
+            is_t2w_fs = rank_res.is_t2w_fs
+            t2w_fs_score = rank_res.score
+            rank_tier = rank_res.tier
+            rank_reasons = list(rank_res.reasons)
+            plane = rank_res.plane
+            is_post_contrast = rank_res.is_post_contrast
+        else:
+            is_t2w_fs = _is_t2w_fs(tags.get("description", ""), tags.get("protocol", ""))
+            if dixon_water_extracted:
+                desc_text = " ".join(t for t in (tags.get("description", ""), tags.get("protocol", "")) if t)
+                if _T2_RE.search(desc_text) and not _NEGATED_FAT_SAT_RE.search(desc_text):
+                    is_t2w_fs = True
+            t2w_fs_score = 0.0
+            rank_tier = "unlikely"
+            rank_reasons = []
+            plane = "unknown"
+            is_post_contrast = False
         series.append(DicomSeries(
             uid=uid,
-            description=tags["description"],
-            modality=tags["modality"],
-            series_number=tags["series_number"],
+            description=tags.get("description", ""),
+            modality=tags.get("modality", ""),
+            series_number=tags.get("series_number", ""),
             n_files=len(series_files),
             files=series_files,
             is_t2w_fs=is_t2w_fs,
+            t2w_fs_score=t2w_fs_score,
+            rank_tier=rank_tier,
+            rank_reasons=rank_reasons,
+            plane=plane,
+            is_post_contrast=is_post_contrast,
         ))
     if not series:
         raise InputError("No readable DICOM series found.")
-    return series
+    if rank_series is not None:
+        return rank_series(series)
+    def _num_key(sn: str) -> Tuple[int, int, str]:
+        s = str(sn or "").strip()
+        try:
+            return (0, int(s), s)
+        except ValueError:
+            return (1, 0, s)
+    return sorted(series, key=lambda sr: (_num_key(sr.series_number), sr.uid))
 
 
 def _select_series(series: List[DicomSeries], series_uid: Optional[str]) -> DicomSeries:

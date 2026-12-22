@@ -13,7 +13,7 @@ import uuid
 import zipfile
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 from urllib.parse import quote
 
 import requests
@@ -37,6 +37,7 @@ _logger = get_pacs_logger(__name__)
 _PID_MARKER = ".npc_pid"
 _PYNETDICOM_HINT = "DIMSE requires pynetdicom. Install with: pip install -e '.[pacs]'"
 _UID_ROOT = "1.2.826.0.1.3680043.8.498"
+_MAX_ORTHANC_SHARED_TAGS_SERIES = 40
 
 
 def _make_pull_dir(dest_dir: Optional[Path] = None) -> tuple[Path, bool]:
@@ -58,6 +59,40 @@ def _is_t2w_fs_series(series_desc: str, protocol_name: str) -> bool:
     from inference_api import _is_t2w_fs
 
     return bool(_is_t2w_fs(series_desc or "", protocol_name or ""))
+
+
+def _score_and_sort_series(
+    series_list: list[SeriesSummary],
+    extra_tags_by_uid: Optional[dict[str, Mapping[str, Any]]] = None,
+) -> list[SeriesSummary]:
+    """Score every series using Tier-1 + optional Tier-2 tags and sort best-first."""
+    from pacs.series_ranking import rank_series, score_t2w_fs_series
+
+    for sr in series_list:
+        tags: dict[str, Any] = {
+            "SeriesDescription": sr.series_description,
+            "ProtocolName": sr.protocol_name,
+            "Modality": sr.modality,
+            "BodyPartExamined": sr.body_part_examined,
+            "NumberOfSeriesRelatedInstances": sr.num_instances,
+        }
+        extra = (extra_tags_by_uid or {}).get(sr.series_instance_uid)
+        if extra:
+            for k, v in extra.items():
+                if v is None or v == "":
+                    continue
+                if k in tags and tags[k] not in (None, "", 0):
+                    continue
+                tags[k] = v
+        res = score_t2w_fs_series(tags)
+        sr.t2w_fs_score = res.score
+        sr.rank_tier = res.tier
+        sr.rank_reasons = list(res.reasons)
+        sr.plane = res.plane
+        sr.is_post_contrast = res.is_post_contrast
+        sr.is_t2w_fs = res.is_t2w_fs
+
+    return rank_series(series_list)
 
 
 def _maybe_extract_dixon_water(pull_res: PullResult) -> PullResult:
@@ -666,7 +701,7 @@ class DicomWebAdapter(PacsAdapter):
                             body_part_examined=_dicom_json_str(item, "00180015"),
                         )
                     )
-                return out
+                return _score_and_sort_series(out)
             self._prefer_orthanc_rest = True
 
         resp = self._request(
@@ -703,7 +738,38 @@ class DicomWebAdapter(PacsAdapter):
                     orthanc_id=sr.get("ID"),
                 )
             )
-        return results
+        extra_tags_by_uid: dict[str, Mapping[str, Any]] = {}
+        fetched = 0
+        for sr in results:
+            if fetched >= _MAX_ORTHANC_SHARED_TAGS_SERIES:
+                break
+            if not sr.orthanc_id or sr.modality.upper() not in ("", "MR"):
+                continue
+            shared = self._fetch_orthanc_shared_tags(sr.orthanc_id)
+            fetched += 1
+            if shared:
+                extra_tags_by_uid[sr.series_instance_uid] = shared
+        return _score_and_sort_series(results, extra_tags_by_uid=extra_tags_by_uid)
+
+    def _fetch_orthanc_shared_tags(self, orthanc_id: str) -> dict[str, Any]:
+        """Fetch lightweight Tier-2 series tags from Orthanc REST; degrade to Tier-1 on any error."""
+        try:
+            resp = self._request(
+                "GET",
+                f"{self.base_url}/series/{quote(str(orthanc_id), safe='')}/shared-tags?simplify",
+                timeout=min(float(self.profile.timeout_s), 5.0),
+            )
+            if resp.status_code != 200:
+                return {}
+            data = resp.json()
+            return data if isinstance(data, dict) else {}
+        except Exception as exc:
+            _logger.debug(
+                "Orthanc /shared-tags unavailable for series %s (%s); using Tier-1 tags.",
+                orthanc_id,
+                exc,
+            )
+            return {}
 
     def _resolve_orthanc_series_id(
         self, study_instance_uid: str, series_instance_uid: str
@@ -1162,7 +1228,7 @@ class DimseAdapter(PacsAdapter):
                     )
         finally:
             assoc.release()
-        return out
+        return _score_and_sort_series(out)
 
     def _discover_series_sop_classes(
         self, study_instance_uid: str, series_instance_uid: str
@@ -1797,7 +1863,7 @@ class MockPacsAdapter(PacsAdapter):
                             orthanc_id=sr.orthanc_id,
                         )
                     )
-                return out
+                return _score_and_sort_series(out)
         return []
 
     def pull_series(
@@ -1823,8 +1889,10 @@ class MockPacsAdapter(PacsAdapter):
                             modality=sr.modality,
                             num_instances=sr.num_instances,
                             is_t2w_fs=_is_t2w_fs_series(sr.series_description, sr.protocol_name),
+                            body_part_examined=sr.body_part_examined,
                             orthanc_id=sr.orthanc_id,
                         )
+                        target_series = _score_and_sort_series([target_series])[0]
                         break
         if target_study is None or target_series is None:
             raise PacsError(
