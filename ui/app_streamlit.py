@@ -803,9 +803,44 @@ def _save_uploads(files) -> Tuple[List[str], Path]:
         raise
 
 
+def _has_rank_score(s: Any) -> bool:
+    """Return True when a series object carries a numeric DICOM tag-based ``t2w_fs_score``."""
+    return hasattr(s, "t2w_fs_score") and getattr(s, "t2w_fs_score", None) is not None
+
+
+def _apply_rank_badge(label: str, s: Any) -> str:
+    """Prefix/suffix a series label with its rank score and tier badge."""
+    score_int = int(round(float(getattr(s, "t2w_fs_score", 0.0))))
+    tier = str(getattr(s, "rank_tier", "") or "").strip().lower()
+    if tier == "recommended":
+        return f"★ [{score_int}] {label} (Recommended)"
+    if tier == "possible":
+        return f"[{score_int}] {label} (Possible)"
+    return f"[{score_int}] {label}"
+
+
+def _format_rank_reasons(s: Any) -> str:
+    """Format a series object's ``rank_reasons`` list into a concise UI caption."""
+    reasons = getattr(s, "rank_reasons", None)
+    if not reasons:
+        return ""
+    cleaned = [str(r).strip() for r in reasons if str(r).strip()]
+    return f"Match reasons: {' · '.join(cleaned)}" if cleaned else ""
+
+
+def _sort_series_by_rank(series_list: Sequence[Any]) -> List[Any]:
+    """Stably sort series by descending ``t2w_fs_score`` when any item is ranked."""
+    items = list(series_list or ())
+    if not items or not any(_has_rank_score(s) for s in items):
+        return items
+    return sorted(items, key=lambda s: -float(getattr(s, "t2w_fs_score", 0.0) or 0.0))
+
+
 def _series_label(s) -> str:
     label = f"{s.description or '(no description)'} · {s.n_files} files"
-    return f"{label} (T2w-fs)" if s.is_t2w_fs else label
+    if _has_rank_score(s):
+        return _apply_rank_badge(label, s)
+    return f"{label} (T2w-fs)" if getattr(s, "is_t2w_fs", False) else label
 
 
 def _analyse_paths(paths: List[str]) -> dict:
@@ -911,38 +946,95 @@ def _pacs_series_label(s: Any) -> str:
         count = int(n_inst)
         parts.append(f"{count} {'instance' if count == 1 else 'instances'}")
     label = " · ".join(parts)
+    if _has_rank_score(s):
+        return _apply_rank_badge(label, s)
     return f"{label} (T2w-fs)" if getattr(s, "is_t2w_fs", False) else label
+
+
+def _filter_series_with_breakdown(
+    series_list: Sequence[Any],
+    *,
+    exclude_single_instance: bool = True,
+    exclude_non_axial_and_contrast: bool = True,
+) -> Tuple[List[Any], Dict[str, int]]:
+    """Filter DICOM/PACS series and return ``(visible_series, breakdown)``.
+
+    ``breakdown`` contains mutually exclusive counts for ``single_instance``,
+    ``non_axial``, ``post_contrast``, and ``total_hidden``. Missing ``plane``
+    defaults to ``"unknown"`` and missing ``is_post_contrast`` defaults to
+    ``False`` so legacy unranked objects are never hidden by the plane/contrast
+    filter.
+    """
+    all_series = list(series_list or ())
+    visible: List[Any] = []
+    n_single = 0
+    n_non_axial = 0
+    n_post_contrast = 0
+
+    for s in all_series:
+        is_single = False
+        if exclude_single_instance:
+            n_inst = getattr(s, "num_instances", None)
+            if n_inst is not None:
+                try:
+                    is_single = int(n_inst) == 1
+                except (TypeError, ValueError):
+                    is_single = False
+
+        plane = str(getattr(s, "plane", "unknown") or "unknown").strip().lower()
+        is_non_axial = plane in ("coronal", "sagittal")
+        is_post_contrast = bool(getattr(s, "is_post_contrast", False))
+
+        if exclude_single_instance and is_single:
+            n_single += 1
+            continue
+        if exclude_non_axial_and_contrast and is_non_axial:
+            n_non_axial += 1
+            continue
+        if exclude_non_axial_and_contrast and is_post_contrast:
+            n_post_contrast += 1
+            continue
+        visible.append(s)
+
+    return visible, {
+        "single_instance": n_single,
+        "non_axial": n_non_axial,
+        "post_contrast": n_post_contrast,
+        "total_hidden": n_single + n_non_axial + n_post_contrast,
+    }
 
 
 def _filter_pacs_series(
     series_list: Sequence[Any],
     *,
     exclude_single_instance: bool = True,
+    exclude_non_axial_and_contrast: bool = True,
 ) -> Tuple[List[Any], int]:
-    """Filter PACS series, optionally excluding single-instance (1-instance) series.
+    """Filter PACS series, returning ``(visible_series, hidden_count)``.
 
-    Returns ``(visible_series, hidden_count)``. Keeps multi-instance (``>= 2``),
-    zero, unknown (``None``), or non-numeric ``num_instances`` entries.
+    Keeps multi-instance (``>= 2``), zero, unknown (``None``), or non-numeric
+    ``num_instances`` entries. When ``exclude_non_axial_and_contrast`` is True,
+    hides series with ``plane in ("coronal", "sagittal")`` or truthy
+    ``is_post_contrast``; items missing those attributes are kept.
     """
-    all_series = list(series_list or ())
-    if not exclude_single_instance:
-        return all_series, 0
+    visible, breakdown = _filter_series_with_breakdown(
+        series_list,
+        exclude_single_instance=exclude_single_instance,
+        exclude_non_axial_and_contrast=exclude_non_axial_and_contrast,
+    )
+    return visible, breakdown["total_hidden"]
 
-    visible: List[Any] = []
-    hidden = 0
-    for s in all_series:
-        n_inst = getattr(s, "num_instances", None)
-        is_single = False
-        if n_inst is not None:
-            try:
-                is_single = int(n_inst) == 1
-            except (TypeError, ValueError):
-                is_single = False
-        if is_single:
-            hidden += 1
-        else:
-            visible.append(s)
-    return visible, hidden
+
+def _format_hidden_series_caption(breakdown: Dict[str, int]) -> str:
+    """Format a concise hidden-series breakdown caption for the series selector."""
+    parts: List[str] = []
+    if breakdown.get("single_instance", 0) > 0:
+        parts.append(f"{breakdown['single_instance']} single-instance")
+    if breakdown.get("non_axial", 0) > 0:
+        parts.append(f"{breakdown['non_axial']} coronal/sagittal")
+    if breakdown.get("post_contrast", 0) > 0:
+        parts.append(f"{breakdown['post_contrast']} post-contrast")
+    return f"Hiding {', '.join(parts)} series." if parts else ""
 
 
 def _pacs_series_tag_preview(
@@ -1984,37 +2076,69 @@ def _render_pacs_source() -> dict:
 
             pacs_series = series_cache.get(series_cache_key) or []
             if pacs_series:
-                exclude_single = st.checkbox(
-                    "Exclude single-instance series (1 instance)",
-                    value=True,
-                    key="pacs_exclude_single_instance",
-                    help=(
-                        "Hides 1-instance series such as localizers, scouts, screenshots, or reports. "
-                        "Untick to show single-instance or multi-frame DICOM series."
-                    ),
-                )
-                visible_series, hidden_single = _filter_pacs_series(
+                f_col1, f_col2 = st.columns(2)
+                with f_col1:
+                    exclude_single = st.checkbox(
+                        "Exclude single-instance series (1 instance)",
+                        value=True,
+                        key="pacs_exclude_single_instance",
+                        help=(
+                            "Hides 1-instance series such as localizers, scouts, screenshots, or reports. "
+                            "Untick to show single-instance or multi-frame DICOM series."
+                        ),
+                    )
+                with f_col2:
+                    exclude_plane_ce = st.checkbox(
+                        "Hide Coronal/Sagittal & Post-Contrast",
+                        value=True,
+                        key="pacs_exclude_non_axial_contrast",
+                        help=(
+                            "Hides coronal/sagittal planes and post-contrast (+C/Gd) sequences by default. "
+                            "Untick to view all sequences."
+                        ),
+                    )
+                visible_series, breakdown = _filter_series_with_breakdown(
                     pacs_series,
                     exclude_single_instance=exclude_single,
+                    exclude_non_axial_and_contrast=exclude_plane_ce,
                 )
-                if hidden_single > 0:
-                    st.caption(f"Hiding {hidden_single} single-instance series (1 instance).")
+                visible_series = _sort_series_by_rank(visible_series)
+                if breakdown["total_hidden"] > 0:
+                    st.caption(_format_hidden_series_caption(breakdown))
                 if not visible_series:
+                    active_filters: List[str] = []
+                    if exclude_single and breakdown["single_instance"] > 0:
+                        active_filters.append("'Exclude single-instance series (1 instance)'")
+                    if exclude_plane_ce and (breakdown["non_axial"] > 0 or breakdown["post_contrast"] > 0):
+                        active_filters.append("'Hide Coronal/Sagittal & Post-Contrast'")
+                    if active_filters:
+                        untick_hint = f"Untick {' or '.join(active_filters)} to view them."
+                    else:
+                        untick_hint = "Untick the filter checkbox(es) above to view them."
                     st.info(
-                        f"All {len(pacs_series)} series in this study have only 1 instance. "
-                        "Untick 'Exclude single-instance series (1 instance)' to view them."
+                        f"All {len(pacs_series)} series in this study were hidden by active filters. "
+                        f"{untick_hint}"
                     )
                 else:
-                    if not any(getattr(s, "is_t2w_fs", False) for s in visible_series):
+                    if not any(
+                        getattr(s, "is_t2w_fs", False)
+                        or str(getattr(s, "rank_tier", "") or "").strip().lower() == "recommended"
+                        for s in visible_series
+                    ):
                         st.warning(
                             "No series in this study was identified as T2w-fs by description/protocol; "
                             "the first series is preselected. Please verify below."
                         )
                     ser_labels = {s.series_instance_uid: _pacs_series_label(s) for s in visible_series}
+                    ser_by_uid = {s.series_instance_uid: s for s in visible_series}
                     ser_uids = list(ser_labels.keys())
-                    default_ser_idx = next(
-                        (i for i, s in enumerate(visible_series) if getattr(s, "is_t2w_fs", False)),
-                        0,
+                    default_ser_idx = (
+                        0
+                        if any(_has_rank_score(s) for s in visible_series)
+                        else next(
+                            (i for i, s in enumerate(visible_series) if getattr(s, "is_t2w_fs", False)),
+                            0,
+                        )
                     )
                     sel_series_key = f"pacs_series_sel_{series_cache_key}"
                     if sel_series_key in st.session_state and st.session_state[sel_series_key] not in ser_uids:
@@ -2034,6 +2158,9 @@ def _render_pacs_source() -> dict:
                             key="pacs_pull_btn",
                             use_container_width=True,
                         )
+                    reasons_caption = _format_rank_reasons(ser_by_uid.get(selected_series_uid))
+                    if reasons_caption:
+                        st.caption(reasons_caption)
                     if pull_clicked:
                         try:
                             with st.spinner("Pulling DICOM series from PACS..."):
@@ -2171,34 +2298,88 @@ def main() -> None:
 
             series = scan["series"]
             all_series = include_non_t2w = False
-            if len(series) > 1:
-                if not any(s.is_t2w_fs for s in series):
-                    st.warning("No series was identified as T2w-fs by description/protocol; the first series is "
-                               "preselected. Please verify the selected series below.")
-                all_series = st.checkbox(
-                    "Score all T2w-fs series",
-                    value=False,
-                    help="Each T2w-fs series is scored as a separate case. Other sequences are skipped "
-                         "unless you also tick the option below.",
-                )
-                if all_series and not all(s.is_t2w_fs for s in series):
-                    include_non_t2w = st.checkbox(
-                        "Also score series not identified as T2w-fs",
-                        value=False,
-                        help="The model is trained on T2w-fs images; scores for other sequences "
-                             "are not meaningful and are flagged with a warning.",
-                    )
+            upload_all_hidden = False
             series_uid = None
-            if not all_series and len(series) > 1:
-                labels = {s.uid: _series_label(s) for s in series}
-                default = next((i for i, s in enumerate(series) if s.is_t2w_fs), 0)
-                series_uid = st.selectbox(
-                    "DICOM series (choose the T2w-fs series)",
-                    options=list(labels),
-                    index=default,
-                    format_func=labels.get,
-                    key=f"series_uid_{abs(hash(scan['key']))}",
+            if len(series) > 1:
+                has_filterable_upload = any(
+                    str(getattr(s, "plane", "unknown") or "unknown").strip().lower() in ("coronal", "sagittal")
+                    or bool(getattr(s, "is_post_contrast", False))
+                    for s in series
                 )
+                if has_filterable_upload:
+                    exclude_upload_plane_ce = st.checkbox(
+                        "Hide Coronal/Sagittal & Post-Contrast",
+                        value=True,
+                        key=f"upload_exclude_non_axial_{abs(hash(scan['key']))}",
+                        help=(
+                            "Hides coronal/sagittal planes and post-contrast (+C/Gd) sequences by default. "
+                            "Untick to view all sequences."
+                        ),
+                    )
+                else:
+                    exclude_upload_plane_ce = False
+
+                visible_upload_series, upload_breakdown = _filter_series_with_breakdown(
+                    series,
+                    exclude_single_instance=False,
+                    exclude_non_axial_and_contrast=exclude_upload_plane_ce,
+                )
+                visible_upload_series = _sort_series_by_rank(visible_upload_series)
+                if upload_breakdown["total_hidden"] > 0:
+                    st.caption(_format_hidden_series_caption(upload_breakdown))
+
+                if not visible_upload_series:
+                    upload_all_hidden = True
+                    st.info(
+                        f"All {len(series)} DICOM series were hidden by 'Hide Coronal/Sagittal & Post-Contrast'. "
+                        "Untick it to view all series."
+                    )
+                else:
+                    if not any(
+                        getattr(s, "is_t2w_fs", False)
+                        or str(getattr(s, "rank_tier", "") or "").strip().lower() == "recommended"
+                        for s in visible_upload_series
+                    ):
+                        st.warning("No series was identified as T2w-fs by description/protocol; the first series is "
+                                   "preselected. Please verify the selected series below.")
+                    all_series = st.checkbox(
+                        "Score all T2w-fs series",
+                        value=False,
+                        help="Each T2w-fs series is scored as a separate case. Other sequences are skipped "
+                             "unless you also tick the option below.",
+                    )
+                    if all_series and not all(getattr(s, "is_t2w_fs", False) for s in visible_upload_series):
+                        include_non_t2w = st.checkbox(
+                            "Also score series not identified as T2w-fs",
+                            value=False,
+                            help="The model is trained on T2w-fs images; scores for other sequences "
+                                 "are not meaningful and are flagged with a warning.",
+                        )
+                    if not all_series:
+                        labels = {s.uid: _series_label(s) for s in visible_upload_series}
+                        upload_by_uid = {s.uid: s for s in visible_upload_series}
+                        upload_uids = list(labels.keys())
+                        default = (
+                            0
+                            if any(_has_rank_score(s) for s in visible_upload_series)
+                            else next(
+                                (i for i, s in enumerate(visible_upload_series) if getattr(s, "is_t2w_fs", False)),
+                                0,
+                            )
+                        )
+                        sel_key = f"series_uid_{abs(hash(scan['key']))}"
+                        if sel_key in st.session_state and st.session_state[sel_key] not in upload_uids:
+                            del st.session_state[sel_key]
+                        series_uid = st.selectbox(
+                            "DICOM series (choose the T2w-fs series)",
+                            options=upload_uids,
+                            index=default,
+                            format_func=labels.get,
+                            key=sel_key,
+                        )
+                        reasons_caption = _format_rank_reasons(upload_by_uid.get(series_uid))
+                        if reasons_caption:
+                            st.caption(reasons_caption)
 
             if scan.get("kind") == "dicom":
                 st.markdown('<span class="npc-inline-badge">DICOM: auto-converted &amp; Nyul-normalised</span>',
@@ -2247,7 +2428,7 @@ def main() -> None:
                     type="primary",
                     use_container_width=True,
                     key="run_btn",
-                    disabled=not scan["paths"] or bool(scan["error"]),
+                    disabled=not scan["paths"] or bool(scan["error"]) or upload_all_hidden,
                 )
 
         if run and scan["paths"]:

@@ -727,7 +727,187 @@ class TestPacsHelpers:
         assert "Exclude single-instance series (1 instance)" in src
         assert "value=True" in src
         assert 'key="pacs_exclude_single_instance"' in src
-        assert "_filter_pacs_series(" in src
+        assert "_filter_series_with_breakdown(" in src or "_filter_pacs_series(" in src
         assert "extracted_contrast" in src
         assert "original_file_count" in src
+
+
+# --------------------------------------------------------------------------------------------------
+# DICOM Tag-Based Series Ranking & Plane/Contrast Filtering UI Helpers
+# --------------------------------------------------------------------------------------------------
+class TestSeriesRankingUiHelpers:
+    def test_filter_series_with_breakdown_hides_single_non_axial_and_contrast(self):
+        s_single = SimpleNamespace(uid="s1", num_instances=1, plane="axial", is_post_contrast=False)
+        s_single_cor = SimpleNamespace(uid="s2", num_instances=1, plane="coronal", is_post_contrast=True)
+        s_cor = SimpleNamespace(uid="s3", num_instances=24, plane="coronal", is_post_contrast=False)
+        s_sag = SimpleNamespace(uid="s4", num_instances=20, plane="Sagittal", is_post_contrast=False)
+        s_post = SimpleNamespace(uid="s5", num_instances=32, plane="axial", is_post_contrast=True)
+        s_axial = SimpleNamespace(uid="s6", num_instances=32, plane="axial", is_post_contrast=False)
+        s_oblique = SimpleNamespace(uid="s7", num_instances=28, plane="oblique", is_post_contrast=False)
+        s_legacy = SimpleNamespace(uid="s8", num_instances=18)
+
+        items = [s_single, s_single_cor, s_cor, s_sag, s_post, s_axial, s_oblique, s_legacy]
+
+        visible, breakdown = app_streamlit._filter_series_with_breakdown(items)
+        assert visible == [s_axial, s_oblique, s_legacy]
+        assert breakdown == {
+            "single_instance": 2,
+            "non_axial": 2,
+            "post_contrast": 1,
+            "total_hidden": 5,
+        }
+        assert (
+            app_streamlit._format_hidden_series_caption(breakdown)
+            == "Hiding 2 single-instance, 2 coronal/sagittal, 1 post-contrast series."
+        )
+
+        # _filter_pacs_series stays backward compatible and returns (visible, total_hidden)
+        vis_compat, hidden_compat = app_streamlit._filter_pacs_series(items)
+        assert vis_compat == [s_axial, s_oblique, s_legacy]
+        assert hidden_compat == 5
+
+        # Toggle off plane/contrast filter while keeping single-instance filter on
+        vis_no_pc, bd_no_pc = app_streamlit._filter_series_with_breakdown(
+            items, exclude_single_instance=True, exclude_non_axial_and_contrast=False
+        )
+        assert vis_no_pc == [s_cor, s_sag, s_post, s_axial, s_oblique, s_legacy]
+        assert bd_no_pc == {"single_instance": 2, "non_axial": 0, "post_contrast": 0, "total_hidden": 2}
+
+        # Toggle off single-instance filter (upload/server path) while keeping plane/contrast filter on
+        vis_upload, bd_upload = app_streamlit._filter_series_with_breakdown(
+            items, exclude_single_instance=False, exclude_non_axial_and_contrast=True
+        )
+        assert vis_upload == [s_single, s_axial, s_oblique, s_legacy]
+        assert bd_upload == {"single_instance": 0, "non_axial": 3, "post_contrast": 1, "total_hidden": 4}
+        assert (
+            app_streamlit._format_hidden_series_caption(bd_upload)
+            == "Hiding 3 coronal/sagittal, 1 post-contrast series."
+        )
+
+        # Toggle both filters off reveals everything
+        vis_all, bd_all = app_streamlit._filter_series_with_breakdown(
+            items, exclude_single_instance=False, exclude_non_axial_and_contrast=False
+        )
+        assert vis_all == items
+        assert bd_all == {"single_instance": 0, "non_axial": 0, "post_contrast": 0, "total_hidden": 0}
+        assert app_streamlit._format_hidden_series_caption(bd_all) == ""
+
+    def test_sort_series_by_rank_orders_best_first_and_preserves_unranked(self):
+        # Unranked list retains original order
+        u1 = SimpleNamespace(uid="u1", description="First")
+        u2 = SimpleNamespace(uid="u2", description="Second")
+        assert app_streamlit._sort_series_by_rank([u1, u2]) == [u1, u2]
+        assert app_streamlit._sort_series_by_rank([]) == []
+
+        # Ranked list sorts descending by t2w_fs_score and preserves tie-break order
+        r_low = SimpleNamespace(uid="r_low", t2w_fs_score=12.0)
+        r_tie_a = SimpleNamespace(uid="r_tie_a", t2w_fs_score=80.0)
+        r_top = SimpleNamespace(uid="r_top", t2w_fs_score=96.4)
+        r_tie_b = SimpleNamespace(uid="r_tie_b", t2w_fs_score=80.0)
+        r_mid = SimpleNamespace(uid="r_mid", t2w_fs_score=58.0)
+        assert app_streamlit._sort_series_by_rank([r_low, r_tie_a, r_top, r_tie_b, r_mid]) == [
+            r_top, r_tie_a, r_tie_b, r_mid, r_low,
+        ]
+
+    def test_pacs_and_upload_series_labels_ranked_and_legacy(self):
+        p_rec = SimpleNamespace(
+            series_number="4",
+            series_description="sT2_FS_mDIXON_TRA",
+            protocol_name="",
+            modality="MR",
+            num_instances=32,
+            is_t2w_fs=True,
+            t2w_fs_score=96.2,
+            rank_tier="recommended",
+        )
+        assert (
+            app_streamlit._pacs_series_label(p_rec)
+            == "★ [96] #4 · sT2_FS_mDIXON_TRA · MR · 32 instances (Recommended)"
+        )
+
+        p_pos = SimpleNamespace(
+            series_number="6",
+            series_description="T2_TRA",
+            protocol_name="",
+            modality="MR",
+            num_instances=24,
+            is_t2w_fs=False,
+            t2w_fs_score=57.8,
+            rank_tier="possible",
+        )
+        assert app_streamlit._pacs_series_label(p_pos) == "[58] #6 · T2_TRA · MR · 24 instances (Possible)"
+
+        p_unl = SimpleNamespace(
+            series_number="9",
+            series_description="T1_TRA",
+            protocol_name="",
+            modality="MR",
+            num_instances=28,
+            is_t2w_fs=False,
+            t2w_fs_score=12.0,
+            rank_tier="unlikely",
+        )
+        assert app_streamlit._pacs_series_label(p_unl) == "[12] #9 · T1_TRA · MR · 28 instances"
+
+        # Upload / server DicomSeries labels (ranked and legacy)
+        d_rec = SimpleNamespace(
+            description="sT2_FS_mDIXON_TRA",
+            n_files=32,
+            is_t2w_fs=True,
+            t2w_fs_score=96.0,
+            rank_tier="recommended",
+        )
+        assert app_streamlit._series_label(d_rec) == "★ [96] sT2_FS_mDIXON_TRA · 32 files (Recommended)"
+
+        d_pos = SimpleNamespace(
+            description="T2_TRA",
+            n_files=24,
+            is_t2w_fs=False,
+            t2w_fs_score=58.0,
+            rank_tier="possible",
+        )
+        assert app_streamlit._series_label(d_pos) == "[58] T2_TRA · 24 files (Possible)"
+
+        d_unl = SimpleNamespace(
+            description="T1_TRA",
+            n_files=28,
+            is_t2w_fs=False,
+            t2w_fs_score=12.0,
+            rank_tier="unlikely",
+        )
+        assert app_streamlit._series_label(d_unl) == "[12] T1_TRA · 28 files"
+
+        d_legacy_t2 = SimpleNamespace(description="AX T2 FS", n_files=30, is_t2w_fs=True)
+        assert app_streamlit._series_label(d_legacy_t2) == "AX T2 FS · 30 files (T2w-fs)"
+
+        d_legacy_plain = SimpleNamespace(description="", n_files=12, is_t2w_fs=False)
+        assert app_streamlit._series_label(d_legacy_plain) == "(no description) · 12 files"
+
+    def test_format_rank_reasons(self):
+        s_full = SimpleNamespace(
+            rank_reasons=["MR", "T2w", "mDIXON-W", "Axial (IOP)", "4.0 mm", "32 slices"]
+        )
+        assert (
+            app_streamlit._format_rank_reasons(s_full)
+            == "Match reasons: MR · T2w · mDIXON-W · Axial (IOP) · 4.0 mm · 32 slices"
+        )
+        assert app_streamlit._format_rank_reasons(SimpleNamespace(rank_reasons=[])) == ""
+        assert app_streamlit._format_rank_reasons(SimpleNamespace(rank_reasons=None)) == ""
+        assert app_streamlit._format_rank_reasons(SimpleNamespace(rank_reasons=["", "  "])) == ""
+        assert app_streamlit._format_rank_reasons(SimpleNamespace()) == ""
+
+    def test_pacs_and_upload_ui_wire_plane_contrast_filter_ranking_and_reasons(self):
+        pacs_src = inspect.getsource(app_streamlit._render_pacs_source)
+        assert "Hide Coronal/Sagittal & Post-Contrast" in pacs_src
+        assert "value=True" in pacs_src
+        assert 'key="pacs_exclude_non_axial_contrast"' in pacs_src
+        assert "_filter_series_with_breakdown(" in pacs_src
+        assert "_sort_series_by_rank(" in pacs_src
+        assert "_format_rank_reasons(" in pacs_src
+
+        main_src = inspect.getsource(app_streamlit.main)
+        assert "Hide Coronal/Sagittal & Post-Contrast" in main_src
+        assert "_filter_series_with_breakdown(" in main_src
+        assert "_sort_series_by_rank(" in main_src
+        assert "_format_rank_reasons(" in main_src
 

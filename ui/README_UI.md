@@ -74,10 +74,13 @@ Real mode is verified on the example cases: CLI, `inference_api`, Gradio and Str
 ## DICOM series selection and exports
 
 **Series selection.** When an upload contains more than one DICOM series, the Streamlit case card shows a
-*DICOM series* selectbox listing each series by description and file count. Any series whose
-SeriesDescription / ProtocolName looks like T2w-fs (`list_dicom_series` sets `is_t2w_fs`) is preselected and marked
-"(T2w-fs)"; if none matches, an explicit warning is shown and the first series is selected for review. Single-series
-uploads need no choice and show no selectbox.
+*DICOM series* selectbox listing each series by description and file count, sorted best-first using DICOM tag-based
+T2w-fs ranking (`★ [score] ... (Recommended)` for top candidates, `[score] ... (Possible)` for borderline matches,
+and `[score] ...` for unlikely sequences), with a **Match reasons** caption immediately beneath the selected series.
+Coronal/sagittal and post-contrast (`+C`/Gd) sequences are hidden by default via **Hide Coronal/Sagittal & Post-Contrast**
+(untick to reveal all sequences). Legacy unranked objects fall back to the "(T2w-fs)" suffix; if no series matches, an
+explicit warning is shown and the first series is selected for review. Single-series uploads need no choice and show no
+selectbox.
 
 **Scoring all series.** Streamlit's *Score all T2w-fs series* option (and `run_inference_batch(..., all_series=True)`
 used by the Gradio app) scores each T2w-fs series as its own case, staging only that series' files. The model is
@@ -98,7 +101,7 @@ case switch:
 When the `pacs` package is installed, `app_streamlit.py` adds a **PACS** input source and a **DICOM / PACS** result action popover:
 
 * **Local configuration (no hardcoded credentials)** - Profiles are loaded exclusively via `pacs.config.load_pacs_profiles(include_mock=True)` from `~/.config/npc-pipeline/pacs.yaml` (see `pacs.example.yaml` at the repository root for the schema) plus the built-in Mock PACS demo. Never commit real IP addresses, hostnames, or credentials to code or config templates.
-* **Query & ephemeral pull** - Select a profile (each displays its protocol and `read-only` / `push enabled` badge), optionally run **Test connection** (`echo`), and search studies by `Patient ID`, `Accession #`, `Study Date (YYYYMMDD)`, or `Modality` (default `MR`). Click a row in the studies table (or use the study dropdown) to list series with automatic `T2w-fs` preselection (single-instance series such as localizers, scouts, screenshots, or reports are hidden by default via **Exclude single-instance series (1 instance)**; untick to view them), then click **Pull selected series** to stage the DICOM files into session-tracked ephemeral temp storage and run inference.
+* **Query & ephemeral pull** - Select a profile (each displays its protocol and `read-only` / `push enabled` badge), optionally run **Test connection** (`echo`), and search studies by `Patient ID`, `Accession #`, `Study Date (YYYYMMDD)`, or `Modality` (default `MR`). Click a row in the studies table (or use the study dropdown) to list series ranked best-first with DICOM tag-based `Recommended` / `Possible` scores and a **Match reasons** caption beneath the selected series. Single-instance series (localizers, scouts, screenshots, reports) and coronal/sagittal or post-contrast (`+C`/Gd) sequences are hidden by default via **Exclude single-instance series (1 instance)** and **Hide Coronal/Sagittal & Post-Contrast** (untick either checkbox to reveal them), with a breakdown caption showing how many series are hidden. Click **Pull selected series** to stage the DICOM files into session-tracked ephemeral temp storage and run inference.
 * **Lifecycle cleanup** - Pulled temp directories are pruned immediately when pulling another series, clicking **Clear pulled series**, switching input sources away from **PACS**, clearing caches (**Clear caches -> Confirm clear**), or when the session ends.
 * **Opt-in DICOM export & write-back (`DICOM / PACS` popover)** - Available on DICOM cases (both PACS-pulled and uploaded DICOMs). Choose any combination of **Encapsulated PDF report**, **Self-Attention Secondary Capture (SC)**, and **DICOM-SEG tumour mask** (when localisation ran), preview the generated `AI NPC Research - ...` `SeriesDescription` tags, and either:
   * **Prepare DICOM bundle (ZIP)** -> **Download DICOM ZIP** for local dry-run inspection without contacting any PACS server; or
