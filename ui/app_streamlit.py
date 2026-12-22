@@ -124,50 +124,235 @@ h1, h2, h3, h4 {
   color: var(--npc-ink);
 }
 
+.st-key-npc_header_bar {
+  border-bottom: 1px solid var(--npc-line);
+  padding-bottom: 16px;
+  margin-bottom: 12px;
+}
+.st-key-npc_header_bar [data-testid="stHorizontalBlock"] {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 12px !important;
+}
+.st-key-npc_header_bar [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:first-child {
+  flex: 1 1 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+}
+.st-key-npc_header_bar [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:last-child {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+}
+.st-key-npc_header_bar [data-testid="stElementContainer"],
+.st-key-npc_header_bar [data-testid="stMarkdownContainer"],
+.st-key-npc_header_bar [data-testid="stVerticalBlock"]:not(.st-key-npc_header_actions) {
+  margin-bottom: 0 !important;
+  gap: 0 !important;
+}
+
 .npc-header {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 8px 0 12px 0;
+  gap: 12px;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.npc-brand-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
 }
 .npc-mark {
-  width: 56px;
-  height: 56px;
+  display: block;
+  box-sizing: border-box;
+  width: 48px;
+  height: 48px;
   flex-shrink: 0;
   color: var(--npc-ink);
   background: var(--npc-surface);
   border: 1px solid var(--npc-line);
-  border-radius: 12px;
-  padding: 6px;
+  border-radius: 10px;
+  padding: 4px;
 }
 .npc-title-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
+[data-testid="stMarkdownContainer"] .npc-title,
 .npc-title {
-  font-size: 1.5rem;
-  font-weight: 700;
-  line-height: 1.2;
-  color: var(--npc-ink);
-  margin: 0;
+  font-size: 1.45rem !important;
+  font-weight: 600 !important;
+  line-height: 1.2 !important;
+  letter-spacing: -0.015em;
+  color: var(--npc-ink) !important;
+  margin: 0 !important;
+  padding: 0 !important;
 }
+[data-testid="stMarkdownContainer"] .npc-subtitle,
 .npc-subtitle {
-  font-size: 0.9rem;
-  color: var(--npc-muted);
-  margin: 2px 0 0 0;
+  font-size: 0.875rem !important;
+  font-weight: 400 !important;
+  line-height: 1.35 !important;
+  color: var(--npc-muted) !important;
+  margin: 4px 0 0 0 !important;
+  padding: 0 !important;
 }
+[data-testid="stMarkdownContainer"] .npc-ruo-badge,
 .npc-ruo-badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px 10px;
-  border-radius: 999px;
+  padding: 2px 8px;
+  border-radius: 6px;
   border: 1px solid var(--npc-line);
   background: var(--npc-surface);
-  color: var(--npc-muted);
-  font-size: 0.75rem;
+  color: var(--npc-muted) !important;
+  font-size: 0.72rem;
   font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Header utility controls: matched right-aligned siblings */
+.st-key-npc_header_bar .st-key-npc_header_actions {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 8px !important;
+  width: auto !important;
+  margin: 0 !important;
+}
+.st-key-npc_header_actions > [data-testid="stElementContainer"],
+.st-key-npc_header_actions > .st-key-clear_cache_action,
+.st-key-clear_cache_action [data-testid="stElementContainer"],
+.st-key-theme_btn [data-testid="stButton"],
+.st-key-theme_btn [data-testid="stTooltipHoverTarget"],
+.st-key-clear_cache_action [data-testid="stPopover"],
+.st-key-clear_cache_action [data-testid="stTooltipHoverTarget"] {
+  width: auto !important;
+  flex: 0 0 auto !important;
+}
+.st-key-theme_btn button,
+.st-key-clear_cache_action [data-testid="stPopoverButton"] {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  width: auto !important;
+  padding: 0 12px !important;
+  border-radius: 8px !important;
+  background: var(--npc-surface) !important;
+  border: 1px solid var(--npc-line) !important;
+  color: var(--npc-ink) !important;
+  font-size: 0.84rem !important;
+  font-weight: 500 !important;
+  line-height: 1 !important;
+  white-space: nowrap !important;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease !important;
+}
+.st-key-theme_btn button:hover,
+.st-key-clear_cache_action [data-testid="stPopoverButton"]:hover {
+  background: var(--npc-surface-2) !important;
+  border-color: var(--npc-muted) !important;
+  color: var(--npc-ink) !important;
+}
+.st-key-theme_btn button:focus-visible,
+.st-key-clear_cache_action [data-testid="stPopoverButton"]:focus-visible {
+  outline: 2px solid var(--npc-accent-ink) !important;
+  outline-offset: 2px !important;
+  box-shadow: none !important;
+}
+.st-key-theme_btn button [data-testid="stMarkdownContainer"] *,
+.st-key-theme_btn button [data-testid="stIconMaterial"],
+.st-key-clear_cache_action [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"] *,
+.st-key-clear_cache_action [data-testid="stPopoverButton"] [data-testid="stIconMaterial"],
+.st-key-clear_cache_action [data-testid="stPopoverButton"] svg {
+  color: var(--npc-ink) !important;
+  white-space: nowrap !important;
+}
+.st-key-theme_btn button [data-testid="stMarkdownContainer"] p,
+.st-key-clear_cache_action [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"] p {
+  font-size: 0.84rem !important;
+  font-weight: 500 !important;
+  margin: 0 !important;
+  line-height: 1.2 !important;
+  white-space: nowrap !important;
+}
+
+@media (max-width: 960px) {
+  .st-key-npc_header_bar {
+    padding-bottom: 12px;
+  }
+  .npc-header {
+    gap: 12px;
+  }
+  .npc-mark {
+    width: 40px;
+    height: 40px;
+    padding: 4px;
+    border-radius: 8px;
+  }
+  [data-testid="stMarkdownContainer"] .npc-title,
+  .npc-title {
+    font-size: 1.15rem !important;
+  }
+  [data-testid="stMarkdownContainer"] .npc-subtitle,
+  .npc-subtitle {
+    font-size: 0.82rem !important;
+  }
+  .st-key-theme_btn button [data-testid="stMarkdownContainer"],
+  .st-key-clear_cache_action [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"] {
+    display: none !important;
+  }
+  .st-key-clear_cache_action [data-testid="stPopoverButton"] > div:not([data-testid="stMarkdownContainer"]),
+  .st-key-clear_cache_action [data-testid="stPopoverButton"] > span[data-testid="stIconMaterial"]:not(:first-child),
+  .st-key-clear_cache_action [data-testid="stPopoverButton"] > svg {
+    display: none !important;
+  }
+  .st-key-theme_btn button > span,
+  .st-key-clear_cache_action [data-testid="stPopoverButton"] > span,
+  .st-key-theme_btn button [data-testid="stIconMaterial"],
+  .st-key-clear_cache_action [data-testid="stPopoverButton"] [data-testid="stIconMaterial"] {
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  .st-key-theme_btn button,
+  .st-key-clear_cache_action [data-testid="stPopoverButton"] {
+    min-width: 40px !important;
+    width: 40px !important;
+    height: 40px !important;
+    min-height: 40px !important;
+    padding: 0 !important;
+    gap: 0 !important;
+  }
+}
+
+@media (max-width: 600px) {
+  .npc-header {
+    gap: 8px;
+  }
+  [data-testid="stMarkdownContainer"] .npc-ruo-badge,
+  .npc-ruo-badge {
+    font-size: 0.68rem;
+    padding: 2px 6px;
+  }
+  .st-key-npc_header_bar [data-testid="stHorizontalBlock"] {
+    gap: 8px !important;
+  }
+  .st-key-npc_header_bar .st-key-npc_header_actions {
+    gap: 6px !important;
+  }
 }
 
 .npc-intro {
@@ -511,12 +696,13 @@ LIGHT_CSS = """
   background: var(--npc-surface-2) !important;
   border-color: var(--npc-line) !important;
 }
-[data-testid="stFileUploaderDropzone"] button, button[kind="secondary"] {
+[data-testid="stFileUploaderDropzone"] button, button[kind="secondary"],
+[data-testid="stBaseButton-secondary"], [data-testid="stPopoverButton"] {
   background: var(--npc-surface) !important;
   border-color: var(--npc-line) !important;
   color: var(--npc-ink) !important;
 }
-button[kind="primary"] {
+button[kind="primary"], [data-testid="stBaseButton-primary"] {
   background: var(--npc-accent) !important;
   border-color: var(--npc-accent) !important;
   color: #FFFFFF !important;
@@ -543,7 +729,7 @@ button[kind="primary"] {
 def _brand_mark_svg() -> str:
     """Adaptive inline SVG sagittal MRI reticle mark derived from img/banner.svg."""
     return (
-        '<svg class="npc-mark" viewBox="0 0 240 220" fill="none" xmlns="http://www.w3.org/2000/svg" '
+        '<svg class="npc-mark" viewBox="0 0 240 220" preserveAspectRatio="xMidYMid meet" fill="none" xmlns="http://www.w3.org/2000/svg" '
         'aria-hidden="true">'
         '<defs><clipPath id="npc-head"><path d="M74 196 C66 166 42 146 44 106 C46 58 82 26 124 28 '
         'C166 30 190 64 188 100 L192 116 L206 138 L192 145 L194 158 L187 168 '
@@ -1459,51 +1645,60 @@ def render_viewer(res, rid: str) -> None:
 # ============================================================================================================
 def _render_header(has_outcomes: bool) -> None:
     is_dark = st.session_state["theme"] == "dark"
-    head_col, util_col = st.columns([8, 4], vertical_alignment="center")
-    with head_col:
-        st.markdown(
-            f'<div class="npc-header">{_brand_mark_svg()}<div>'
-            '<div class="npc-title-row"><h1 class="npc-title">NPC Detection Pipeline</h1>'
-            '<span class="npc-ruo-badge">Research use only</span></div>'
-            '<p class="npc-subtitle">AI screening for nasopharyngeal carcinoma on T2w-fs MRI</p>'
-            '</div></div>',
-            unsafe_allow_html=True,
-        )
-    with util_col:
-        u1, u2 = st.columns(2, gap="small")
-        with u1:
-            st.button(
-                "Light" if is_dark else "Dark",
-                icon=":material/light_mode:" if is_dark else ":material/dark_mode:",
-                on_click=_flip_theme,
-                key="theme_btn",
-                use_container_width=True,
-                help="Switch between dark PACS and light display themes.",
+    with st.container(key="npc_header_bar"):
+        head_col, util_col = st.columns([8, 4], vertical_alignment="center")
+        with head_col:
+            st.markdown(
+                f'<div class="npc-header">{_brand_mark_svg()}<div class="npc-brand-text">'
+                '<div class="npc-title-row">'
+                '<div class="npc-title" role="heading" aria-level="1">NPC Detection Pipeline</div>'
+                '<span class="npc-ruo-badge">Research use only</span></div>'
+                '<div class="npc-subtitle">AI screening for nasopharyngeal carcinoma on T2w-fs MRI</div>'
+                '</div></div>',
+                unsafe_allow_html=True,
             )
-        with u2:
-            with st.popover("Clear caches", icon=":material/delete_sweep:", use_container_width=True):
-                st.caption("Clear model, preprocessing, and render caches and reset shown results.")
-                if st.button("Confirm clear", type="primary", key="confirm_clear_cache_btn", use_container_width=True):
-                    st.cache_data.clear()
-                    st.cache_resource.clear()
-                    clear_all_caches()
-                    if clear_pacs_store is not None:
-                        clear_pacs_store()
-                    n_removed = cleanup_temp_dirs()
-                    _clear_case_state(clear_scan=True)
-                    for pacs_key in (
-                        "pacs_echo",
-                        "pacs_studies",
-                        "pacs_series_cache",
-                        "pacs_selected_study_uid",
-                        "pacs_prev_study_row",
-                        "pacs_active_profile",
+        with util_col:
+            with st.container(key="npc_header_actions"):
+                st.button(
+                    "Light" if is_dark else "Dark",
+                    icon=":material/light_mode:" if is_dark else ":material/dark_mode:",
+                    on_click=_flip_theme,
+                    key="theme_btn",
+                    help="Switch between dark PACS and light display themes.",
+                )
+                with st.container(key="clear_cache_action"):
+                    with st.popover(
+                        "Clear caches",
+                        icon=":material/delete_sweep:",
+                        help="Clear model, preprocessing, and render caches and reset shown results.",
                     ):
-                        st.session_state.pop(pacs_key, None)
-                    st.session_state["cleanup"].dirs.clear()
-                    st.session_state["uploader_nonce"] = st.session_state.get("uploader_nonce", 0) + 1
-                    st.session_state["pending_toast"] = f"All caches cleared ({n_removed} temp dir(s) removed)."
-                    st.rerun()
+                        st.caption("Clear model, preprocessing, and render caches and reset shown results.")
+                        if st.button(
+                            "Confirm clear",
+                            type="primary",
+                            key="confirm_clear_cache_btn",
+                            use_container_width=True,
+                        ):
+                            st.cache_data.clear()
+                            st.cache_resource.clear()
+                            clear_all_caches()
+                            if clear_pacs_store is not None:
+                                clear_pacs_store()
+                            n_removed = cleanup_temp_dirs()
+                            _clear_case_state(clear_scan=True)
+                            for pacs_key in (
+                                "pacs_echo",
+                                "pacs_studies",
+                                "pacs_series_cache",
+                                "pacs_selected_study_uid",
+                                "pacs_prev_study_row",
+                                "pacs_active_profile",
+                            ):
+                                st.session_state.pop(pacs_key, None)
+                            st.session_state["cleanup"].dirs.clear()
+                            st.session_state["uploader_nonce"] = st.session_state.get("uploader_nonce", 0) + 1
+                            st.session_state["pending_toast"] = f"All caches cleared ({n_removed} temp dir(s) removed)."
+                            st.rerun()
 
     if not has_outcomes:
         steps = "".join(

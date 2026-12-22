@@ -911,3 +911,113 @@ class TestSeriesRankingUiHelpers:
         assert "_sort_series_by_rank(" in main_src
         assert "_format_rank_reasons(" in main_src
 
+
+# --------------------------------------------------------------------------------------------------
+# Header Design & Responsive Utility Controls
+# --------------------------------------------------------------------------------------------------
+class TestHeaderDesignAndResponsiveControls:
+    def test_header_css_overrides_streamlit_h1_and_matches_utility_buttons(self):
+        base = app_streamlit.BASE_CSS
+        assert '[data-testid="stMarkdownContainer"] .npc-title' in base
+        for decl in (
+            "padding: 0 !important;",
+            "margin: 0 !important;",
+            "font-size: 1.45rem !important;",
+            "font-weight: 600 !important;",
+            "line-height: 1.2 !important;",
+        ):
+            assert decl in base
+
+        assert ".st-key-npc_header_bar" in base
+        assert "border-bottom: 1px solid var(--npc-line);" in base
+        assert ".st-key-npc_header_actions" in base
+        assert ".st-key-theme_btn button" in base
+        assert '.st-key-clear_cache_action [data-testid="stPopoverButton"]' in base
+        assert "white-space: nowrap !important;" in base
+        assert "background: var(--npc-surface) !important;" in base
+        assert "border: 1px solid var(--npc-line) !important;" in base
+        assert "color: var(--npc-ink) !important;" in base
+
+        light = app_streamlit.LIGHT_CSS
+        assert '[data-testid="stBaseButton-secondary"]' in light
+        assert '[data-testid="stPopoverButton"]' in light
+
+    def test_header_css_hides_utility_button_labels_on_narrow_viewports(self):
+        match = re.search(r"@media\s*\(max-width:\s*960px\)\s*\{([\s\S]*?)\n\}", app_streamlit.BASE_CSS)
+        assert match is not None, "Expected @media (max-width: 960px) block in BASE_CSS"
+        narrow = match.group(1)
+
+        assert '.st-key-theme_btn button [data-testid="stMarkdownContainer"]' in narrow
+        assert '.st-key-clear_cache_action [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"]' in narrow
+        assert "display: none !important;" in narrow
+        assert '> div:not([data-testid="stMarkdownContainer"])' in narrow
+        assert '[data-testid="stIconMaterial"]' in narrow
+        assert "margin: 0 !important;" in narrow
+        assert "min-width: 40px !important;" in narrow
+        assert "width: 40px !important;" in narrow
+        assert "padding: 0 !important;" in narrow
+        assert "gap: 0 !important;" in narrow
+        assert "width: 40px;" in narrow
+        assert "height: 40px;" in narrow
+        assert "font-size: 1.15rem !important;" in narrow
+
+    def test_render_header_uses_semantic_non_h1_title_and_keyed_action_containers(self):
+        svg = app_streamlit._brand_mark_svg()
+        assert 'class="npc-mark"' in svg
+        assert 'preserveAspectRatio="xMidYMid meet"' in svg
+        assert 'aria-hidden="true"' in svg
+
+        src = inspect.getsource(app_streamlit._render_header)
+        assert 'role="heading" aria-level="1"' in src
+        assert "<h1" not in src
+        assert 'key="npc_header_bar"' in src
+        assert 'key="npc_header_actions"' in src
+        assert 'key="theme_btn"' in src
+        assert 'key="clear_cache_action"' in src
+        assert src.count("help=") >= 2
+
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr == "popover":
+                    assert all(kw.arg != "key" for kw in node.keywords), (
+                        "Do not pass key= directly to st.popover (unsupported in Streamlit 1.48.1)"
+                    )
+                    assert all(
+                        not (kw.arg == "use_container_width" and isinstance(kw.value, ast.Constant) and kw.value.value is True)
+                        for kw in node.keywords
+                    ), "Do not pass use_container_width=True on header st.popover trigger"
+                if node.func.attr == "button" and any(
+                    kw.arg == "key" and isinstance(kw.value, ast.Constant) and kw.value.value == "theme_btn"
+                    for kw in node.keywords
+                ):
+                    assert all(
+                        not (kw.arg == "use_container_width" and isinstance(kw.value, ast.Constant) and kw.value.value is True)
+                        for kw in node.keywords
+                    ), "Do not pass use_container_width=True on theme_btn"
+
+    def test_apptest_header_renders_and_toggles_theme(self, monkeypatch):
+        from streamlit.testing.v1 import AppTest
+
+        monkeypatch.delenv("NPC_UPLOAD_ROOT", raising=False)
+        at = AppTest.from_file(str(UI_DIR / "app_streamlit.py"))
+        at.run(timeout=15)
+        assert not at.exception
+
+        all_md = "\n".join(m.value for m in at.markdown)
+        for token in ("npc-header", "npc-mark", 'role="heading" aria-level="1"', "Research use only"):
+            assert token in all_md
+
+        theme_btns = [b for b in at.button if b.key == "theme_btn"]
+        assert len(theme_btns) == 1
+        assert theme_btns[0].label == "Light"
+
+        theme_btns[0].click()
+        at.run(timeout=15)
+        assert not at.exception
+        assert at.session_state["theme"] == "light"
+        theme_btns_after = [b for b in at.button if b.key == "theme_btn"]
+        assert len(theme_btns_after) == 1
+        assert theme_btns_after[0].label == "Dark"
+
+
