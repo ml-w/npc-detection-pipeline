@@ -1483,10 +1483,14 @@ def pacs_search(
             else:
                 for s in series:
                     t2_tag = "[T2w-fs]" if s.is_t2w_fs else "[      ]"
+                    score_txt = f"{s.t2w_fs_score:>5.1f} {s.rank_tier:<11}"
+                    plane_txt = f" | {s.plane}" if s.plane and s.plane != "unknown" else ""
+                    contrast_txt = " | +C" if s.is_post_contrast else ""
                     bp_txt = f" | pos={s.body_part_examined}" if s.body_part_examined else ""
                     click.echo(
-                        f"{t2_tag} #{s.series_number or '?':>3} | {s.modality or '?':<4} | "
-                        f"n={s.num_instances:>4}{bp_txt} | {s.series_description or '(no description)'} | "
+                        f"{t2_tag} {score_txt} | #{s.series_number or '?':>3} | {s.modality or '?':<4} | "
+                        f"n={s.num_instances:>4}{plane_txt}{contrast_txt}{bp_txt} | "
+                        f"{s.series_description or '(no description)'} | "
                         f"uid={s.series_instance_uid}"
                     )
             return
@@ -1522,7 +1526,7 @@ def pacs_search(
 
 @pacs_group.command("pull")
 @click.argument("study_uid")
-@click.option("--series-uid", default="", help="Specific SeriesInstanceUID (defaults to first T2w-fs series).")
+@click.option("--series-uid", default="", help="Specific SeriesInstanceUID (defaults to highest-ranked axial non-contrast T2w-fs series).")
 @click.option("--profile", "profile_name", default=None, help="PACS profile name from config.")
 @click.option("--config", "config_path", type=click.Path(path_type=Path), default=None, help="Path to PACS YAML config.")
 @click.option("--output-dir", type=click.Path(path_type=Path), default=None, help="Persist pulled DICOMs in DIR instead of an ephemeral temp dir.")
@@ -1577,7 +1581,11 @@ def pacs_pull(
         target_series_uid = series_uid.strip()
         if not target_series_uid:
             series_list = client.find_series(study_uid)
-            t2_candidates = [s for s in series_list if s.is_t2w_fs]
+            preferred = [
+                s for s in series_list
+                if s.is_t2w_fs and s.plane not in ("coronal", "sagittal") and not s.is_post_contrast
+            ]
+            t2_candidates = preferred or [s for s in series_list if s.is_t2w_fs]
             if not t2_candidates:
                 raise click.ClickException(
                     f"No T2w-fs series found in study {study_uid}; pass --series-uid explicitly."

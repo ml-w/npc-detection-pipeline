@@ -59,6 +59,11 @@ class SeriesSummary:
     is_t2w_fs: bool = False
     body_part_examined: str = ""
     orthanc_id: Optional[str] = None
+    t2w_fs_score: float = 0.0
+    rank_tier: str = "unlikely"
+    rank_reasons: list[str] = field(default_factory=list)
+    plane: str = "unknown"
+    is_post_contrast: bool = False
 
 
 @dataclass
