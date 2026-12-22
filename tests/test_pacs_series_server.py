@@ -469,3 +469,88 @@ class TestNonSquareOrientation:
         seg_arr = np.frombuffer(seg_bytes, dtype=np.uint8).reshape(96, 128)
         assert np.unravel_index(np.argmax(seg_arr), (96, 128)) == expected_mri_coord
         assert seg_arr[expected_mri_coord] == 255
+
+
+class TestAttentionResolutionGrid:
+    def test_standard_8x8_without_and_with_lr_merge(self):
+        g_base = pss.compute_attention_grid(320, 320, dual_crop=False, lr_merge=False)
+        assert g_base["cols"] == 8
+        assert g_base["rows"] == 8
+        assert g_base["cellWidthPx"] == 40.0
+        assert g_base["cellHeightPx"] == 40.0
+        assert g_base["xEdges"] == [float(i * 40) for i in range(9)]
+        assert g_base["yEdges"] == [float(i * 40) for i in range(9)]
+        assert g_base["directCells"] == 64
+        assert g_base["totalCells"] == 64
+        assert g_base["interpolatedCells"] == []
+        assert "8×8" in g_base["summary"]
+        assert "40×40 px/cell" in g_base["summary"]
+
+        g_lr = pss.compute_attention_grid(320, 320, dual_crop=False, lr_merge=True)
+        assert g_lr["cols"] == 8
+        assert g_lr["rows"] == 8
+        assert g_lr["xEdges"] == g_base["xEdges"]
+        assert g_lr["yEdges"] == g_base["yEdges"]
+        assert g_lr["directCells"] == 64
+        assert g_lr["interpolatedCells"] == []
+        assert "L↔R" in g_lr["modeLabel"]
+
+    def test_d1_shifted_exact_rf_grid_without_and_with_lr_merge(self):
+        g_d1 = pss.compute_attention_grid(320, 320, dual_crop=True, lr_merge=False)
+        assert g_d1["cols"] == 10
+        assert g_d1["rows"] == 10
+        assert g_d1["cellWidthPx"] == 32.0
+        assert g_d1["cellHeightPx"] == 32.0
+        assert g_d1["xEdges"] == [float(i * 32) for i in range(11)]
+        assert g_d1["yEdges"] == [float(i * 32) for i in range(11)]
+        assert g_d1["totalCells"] == 100
+        assert g_d1["directCells"] == 92
+        assert len(g_d1["interpolatedCells"]) == 8
+        assert "10×10" in g_d1["summary"]
+        assert "32×32 px/cell" in g_d1["summary"]
+        assert "92/100 RF" in g_d1["summary"]
+
+        g_d1_lr = pss.compute_attention_grid(320, 320, dual_crop=True, lr_merge=True)
+        assert g_d1_lr["cols"] == 10
+        assert g_d1_lr["rows"] == 10
+        assert g_d1_lr["xEdges"] == [float(i * 32) for i in range(11)]
+        assert g_d1_lr["yEdges"] == [float(i * 32) for i in range(11)]
+        assert g_d1_lr["totalCells"] == 100
+        assert g_d1_lr["directCells"] == 100
+        assert g_d1_lr["interpolatedCells"] == []
+        assert "100/100 RF" in g_d1_lr["summary"]
+
+    def test_register_pacs_case_emits_attention_grid_matching_options(self):
+        vol = np.zeros((320, 320, 4), dtype=np.float32)
+        attn = np.zeros((4, 320, 320, 4), dtype=np.int16)
+
+        res_orig = _DummyResult(case_id="c_orig", volume=vol, attention=attn)
+        res_orig.dual_crop = False
+        res_orig.lr_merge = False
+        m_orig = pss.register_pacs_case("rid_grid_orig", res_orig)
+        assert m_orig["attentionGrid"]["cols"] == 8
+        assert m_orig["attentionGrid"]["rows"] == 8
+
+        res_d1_lr = _DummyResult(case_id="c_d1_lr", volume=vol, attention=attn)
+        res_d1_lr.dual_crop = True
+        res_d1_lr.lr_merge = True
+        m_d1_lr = pss.register_pacs_case("rid_grid_d1_lr", res_d1_lr)
+        assert m_d1_lr["attentionGrid"]["cols"] == 10
+        assert m_d1_lr["attentionGrid"]["rows"] == 10
+        assert m_d1_lr["attentionGrid"]["directCells"] == 100
+        assert m_d1_lr["attentionGrid"]["dualCrop"] is True
+        assert m_d1_lr["attentionGrid"]["lrMerge"] is True
+
+    def test_small_and_nonsquare_volumes_produce_valid_monotonic_edges(self):
+        for dual in (False, True):
+            for lr in (False, True):
+                g = pss.compute_attention_grid(128, 96, dual_crop=dual, lr_merge=lr)
+                assert g["xEdges"][0] == 0.0
+                assert g["xEdges"][-1] == 128.0
+                assert g["yEdges"][0] == 0.0
+                assert g["yEdges"][-1] == 96.0
+                assert all(a < b for a, b in zip(g["xEdges"], g["xEdges"][1:]))
+                assert all(a < b for a, b in zip(g["yEdges"], g["yEdges"][1:]))
+                assert len(g["xEdges"]) == g["cols"] + 1
+                assert len(g["yEdges"]) == g["rows"] + 1
+

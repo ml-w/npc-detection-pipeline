@@ -55,9 +55,10 @@ from inference_api import (  # noqa: E402
 from visualization import apply_jet_colormap, draw_contour  # noqa: E402
 
 try:
-    from pacs_series_server import clear_pacs_store, register_pacs_case  # noqa: E402
+    from pacs_series_server import clear_pacs_store, compute_attention_grid, register_pacs_case  # noqa: E402
 except ImportError:
     clear_pacs_store = None
+    compute_attention_grid = None
     register_pacs_case = None
 
 try:
@@ -836,8 +837,60 @@ def _outline(seg2d: np.ndarray, scale: int):
     return draw_contour((mask > 0.5).astype(np.uint8), width=OUTLINE_WIDTH[scale], alpha=1.0)
 
 
+def _draw_attention_grid_rgb(rgb: np.ndarray, res, scale: int) -> np.ndarray:
+    """Draw the effective self-attention resolution grid onto an RGB uint8 axial slice."""
+    h_px, w_px = rgb.shape[:2]
+    base_w = max(1, w_px // max(1, scale))
+    base_h = max(1, h_px // max(1, scale))
+    if compute_attention_grid is not None:
+        spec = compute_attention_grid(
+            base_w,
+            base_h,
+            dual_crop=bool(getattr(res, "dual_crop", False)),
+            lr_merge=bool(getattr(res, "lr_merge", False)),
+        )
+        x_edges = spec["xEdges"]
+        y_edges = spec["yEdges"]
+        interp_cells = spec.get("interpolatedCells", [])
+    else:
+        x_edges = [i * base_w / 8.0 for i in range(9)]
+        y_edges = [j * base_h / 8.0 for j in range(9)]
+        interp_cells = []
+
+    out = rgb.copy()
+    sx = float(w_px) / float(base_w)
+    sy = float(h_px) / float(base_h)
+    if interp_cells:
+        overlay = out.copy()
+        for ci, ri in interp_cells:
+            if 0 <= ci < len(x_edges) - 1 and 0 <= ri < len(y_edges) - 1:
+                x0, x1 = int(round(x_edges[ci] * sx)), int(round(x_edges[ci + 1] * sx))
+                y0, y1 = int(round(y_edges[ri] * sy)), int(round(y_edges[ri + 1] * sy))
+                cv2.line(overlay, (x0 + 2, y0 + 2), (x1 - 2, y1 - 2), (255, 255, 255), 1, cv2.LINE_AA)
+                cv2.line(overlay, (x1 - 2, y0 + 2), (x0 + 2, y1 - 2), (255, 255, 255), 1, cv2.LINE_AA)
+        out = cv2.addWeighted(overlay, 0.22, out, 0.78, 0.0)
+
+    dark = out.copy()
+    for x in x_edges:
+        xi = min(w_px - 1, max(0, int(round(x * sx))))
+        cv2.line(dark, (xi, 0), (xi, h_px - 1), (0, 0, 0), 2)
+    for y in y_edges:
+        yi = min(h_px - 1, max(0, int(round(y * sy))))
+        cv2.line(dark, (0, yi), (w_px - 1, yi), (0, 0, 0), 2)
+    out = cv2.addWeighted(dark, 0.45, out, 0.55, 0.0)
+
+    light = out.copy()
+    for x in x_edges:
+        xi = min(w_px - 1, max(0, int(round(x * sx))))
+        cv2.line(light, (xi, 0), (xi, h_px - 1), (255, 255, 255), 1)
+    for y in y_edges:
+        yi = min(h_px - 1, max(0, int(round(y * sy))))
+        cv2.line(light, (0, yi), (w_px - 1, yi), (255, 255, 255), 1)
+    return cv2.addWeighted(light, 0.48, out, 0.52, 0.0)
+
+
 def _compose_slice(res, norm, k: int, win: tuple, thr: tuple, alpha: float, overlay: bool, outline: bool,
-                   scale: int, label: str = "") -> np.ndarray:
+                   scale: int, label: str = "", show_grid: bool = False) -> np.ndarray:
     """One axial slice as RGB uint8: windowed MRI, optional JET attention overlay, optional tumour outline."""
     lo, hi = win
     bg = axial_view(res.volume, k)
@@ -857,6 +910,8 @@ def _compose_slice(res, norm, k: int, win: tuple, thr: tuple, alpha: float, over
         if contour is not None:
             m = contour[..., 3] > 0
             rgb[m] = contour[m, :3]
+    if show_grid:
+        rgb = _draw_attention_grid_rgb(rgb, res, scale)
     if label:
         cv2.putText(rgb, label, (5, 15), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1, cv2.LINE_AA)
     return rgb
@@ -871,9 +926,10 @@ def _jpeg(rgb: np.ndarray) -> bytes:
 
 @st.cache_data(show_spinner=False, max_entries=256)
 def _slice_img(input_hash: str, _res, _norm, k: int, win: tuple, outline: bool, scale: int,
-               overlay: bool, mode: str, layer: int, thr: tuple, alpha: float) -> bytes:
+               overlay: bool, mode: str, layer: int, thr: tuple, alpha: float,
+               show_grid: bool = False) -> bytes:
     del input_hash, mode, layer
-    return _jpeg(_compose_slice(_res, _norm, k, win, thr, alpha, overlay, outline, scale))
+    return _jpeg(_compose_slice(_res, _norm, k, win, thr, alpha, overlay, outline, scale, show_grid=show_grid))
 
 
 @st.cache_data(show_spinner=False, max_entries=16)
@@ -1576,6 +1632,16 @@ def _render_legacy_viewer(res, rid: str) -> None:
         with st.container(border=True):
             with st.expander("Attention Display Option", expanded=False):
                 show_attn = st.checkbox("Show attention overlay", value=True)
+                show_attn_grid = st.checkbox("Show attention resolution grid", value=False)
+                if compute_attention_grid is not None:
+                    h_disp, w_disp = axial_view(vol, 0).shape
+                    grid_meta = compute_attention_grid(
+                        w_disp,
+                        h_disp,
+                        dual_crop=bool(getattr(res, "dual_crop", False)),
+                        lr_merge=bool(getattr(res, "lr_merge", False)),
+                    )
+                    st.caption(grid_meta["summary"])
                 mode = st.radio("Attention layers", ["mean", "max", "single layer"], horizontal=True)
                 layer = int(st.number_input("Layer", 0, n_layers - 1, n_layers - 1, disabled=(mode != "single layer")))
                 thr = st.slider(
@@ -1608,10 +1674,16 @@ def _render_legacy_viewer(res, rid: str) -> None:
                 if len(seg_slices) and show_seg and k not in seg_slices:
                     st.caption(f"No tumour outline on slice {k} (tumour on slices {seg_slices[0]}-{seg_slices[-1]}).")
                 left, right = st.columns(2)
-                plain = _slice_img(rid, res, None, k, win, bool(show_seg), 2, False, "", 0, (0, 0), 0.0)
+                plain = _slice_img(
+                    rid, res, None, k, win, bool(show_seg), 2, False, "", 0, (0, 0), 0.0,
+                    show_grid=bool(show_attn_grid and not show_attn),
+                )
                 left.image(plain, caption=f"Slice {k}", use_container_width=True)
                 if show_attn:
-                    over = _slice_img(rid, res, norm, k, win, bool(show_seg), 2, True, **attn_key)
+                    over = _slice_img(
+                        rid, res, norm, k, win, bool(show_seg), 2, True,
+                        show_grid=bool(show_attn_grid), **attn_key,
+                    )
                     right.image(over, caption=f"Self-attention overlay ({mode})", use_container_width=True)
                     right.markdown(_colour_bar(thr), unsafe_allow_html=True)
                 else:

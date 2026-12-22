@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import math
 import re
 import sys
 import threading
@@ -157,6 +158,170 @@ def _compute_window_norm_defaults(
         else:
             defaults[name] = [float(lo_norm), float(hi_norm)]
     return defaults
+
+
+_BASE_ATTN_GRID: tuple[int, int] = (8, 8)
+_D1_CNN_STRIDE = 32
+_D1_SHIFTS: tuple[tuple[int, int], ...] = ((-16, -16), (16, 16))
+
+
+def _adaptive_pool_centers(n_in: int, n_out: int, img_size: int) -> list[float]:
+    """Exact receptive-field center coordinates for ``AdaptiveMaxPool(n_in -> n_out)``."""
+    n_in = max(1, int(n_in))
+    n_out = max(1, int(n_out))
+    stride = float(img_size) / float(n_in)
+    return [
+        0.5 * (math.floor(i * n_in / n_out) + math.ceil((i + 1) * n_in / n_out)) * stride
+        for i in range(n_out)
+    ]
+
+
+def _dedup_sorted_coords(coords: list[float], limit: float, tol: float = 0.5) -> list[float]:
+    """Deduplicate sorted 1D coordinates within ``tol`` px, clamped strictly inside ``(0, limit)``."""
+    valid = sorted(c for c in coords if 0.0 < c < limit)
+    if not valid:
+        return []
+    out = [valid[0]]
+    for c in valid[1:]:
+        if c - out[-1] > tol:
+            out.append(c)
+    return out
+
+
+def _nearest_index(coords: list[float], val: float, tol: float = 0.5) -> Optional[int]:
+    for idx, c in enumerate(coords):
+        if abs(c - val) <= tol:
+            return idx
+    return None
+
+
+def _fmt_px(val: float) -> str:
+    return str(int(round(val))) if abs(val - round(val)) < 0.05 else f"{val:.1f}"
+
+
+def compute_attention_grid(
+    width: int,
+    height: int,
+    *,
+    dual_crop: bool = False,
+    lr_merge: bool = False,
+    base_grid: tuple[int, int] = _BASE_ATTN_GRID,
+    cnn_stride: int = _D1_CNN_STRIDE,
+    shifts: tuple[tuple[int, int], ...] = _D1_SHIFTS,
+) -> dict[str, Any]:
+    """Compute the effective self-attention resolution grid in ``axial_view`` display pixels.
+
+    Takes into account the active inference options:
+    - Standard (``dual_crop=False``): uniform ``8x8`` trilinear token grid (``40x40 px`` on ``320x320``).
+      Enabling ``lr_merge`` mirrors the patient L<->R axis onto the same ``8x8`` cells.
+    - D1 (``dual_crop=True``): exact ``AdaptiveMaxPool(n_in -> 8)`` receptive-field centers shifted by
+      ``(-16, -16)`` and ``(+16, +16)``, yielding a ``10x10`` CNN-stride lattice (``32x32 px`` on
+      ``320x320``) with ``92/100`` directly sampled RF cells (8 off-diagonal interpolated cells).
+    - D1 + L<->R merge (``dual_crop=True, lr_merge=True``): mirrored passes cover the remaining
+      off-diagonal quadrants, achieving ``100/100`` directly sampled ``32x32 px`` RF cells.
+    """
+    w = max(1, int(width))
+    h = max(1, int(height))
+    base_cols = max(1, int(base_grid[0]))
+    base_rows = max(1, int(base_grid[1]))
+    dual = bool(dual_crop)
+    lr = bool(lr_merge)
+
+    x_edges: list[float]
+    y_edges: list[float]
+    interpolated_cells: list[list[int]] = []
+
+    if dual:
+        # In axial_view(vol3d, k) = vol3d[:, :, k].T[::-1, ::-1]:
+        #   display X (width)  <- raw H axis (patient L<->R, flipped by lr_merge)
+        #   display Y (height) <- raw W axis (patient A<->P)
+        n_in_x = max(1, w // max(1, int(cnn_stride)))
+        n_in_y = max(1, h // max(1, int(cnn_stride)))
+        base_h = _adaptive_pool_centers(n_in_x, base_cols, w)
+        base_w = _adaptive_pool_centers(n_in_y, base_rows, h)
+
+        pass_axes: list[tuple[list[float], list[float]]] = []
+        all_cx: list[float] = []
+        all_cy: list[float] = []
+        for dy, dx in shifts:
+            # _resample_exact_rf places centers at base_h - dy, base_w - dx in raw (H, W) space;
+            # axial_view maps raw c -> size - c.
+            disp_xs = [float(w) - (ch - float(dy)) for ch in base_h]
+            disp_ys = [float(h) - (cw - float(dx)) for cw in base_w]
+            pass_axes.append((disp_xs, disp_ys))
+            all_cx.extend(disp_xs)
+            all_cy.extend(disp_ys)
+            if lr:
+                mir_xs = [float(w) - x for x in disp_xs]
+                pass_axes.append((mir_xs, disp_ys))
+                all_cx.extend(mir_xs)
+
+        cx = _dedup_sorted_coords(all_cx, float(w))
+        cy = _dedup_sorted_coords(all_cy, float(h))
+
+        if len(cx) >= 2 and len(cy) >= 2:
+            cols = len(cx)
+            rows = len(cy)
+            x_edges = [0.0] + [0.5 * (cx[i] + cx[i + 1]) for i in range(cols - 1)] + [float(w)]
+            y_edges = [0.0] + [0.5 * (cy[j] + cy[j + 1]) for j in range(rows - 1)] + [float(h)]
+
+            sampled: set[tuple[int, int]] = set()
+            for disp_xs, disp_ys in pass_axes:
+                x_idxs = [idx for x in disp_xs if (idx := _nearest_index(cx, x)) is not None]
+                y_idxs = [idx for y in disp_ys if (idx := _nearest_index(cy, y)) is not None]
+                for xi in x_idxs:
+                    for yi in y_idxs:
+                        sampled.add((xi, yi))
+            for xi in range(cols):
+                for yi in range(rows):
+                    if (xi, yi) not in sampled:
+                        interpolated_cells.append([xi, yi])
+        else:
+            cols = base_cols
+            rows = base_rows
+            x_edges = [float(i * w) / cols for i in range(cols + 1)]
+            y_edges = [float(j * h) / rows for j in range(rows + 1)]
+    else:
+        cols = base_cols
+        rows = base_rows
+        x_edges = [float(i * w) / cols for i in range(cols + 1)]
+        y_edges = [float(j * h) / rows for j in range(rows + 1)]
+
+    total_cells = cols * rows
+    direct_cells = max(0, total_cells - len(interpolated_cells))
+    cell_w = float(w) / float(cols)
+    cell_h = float(h) / float(rows)
+
+    if dual and lr:
+        mode_label = "D1 ±16 px + L↔R"
+        detail = f"{mode_label} · {direct_cells}/{total_cells} RF"
+    elif dual:
+        mode_label = "D1 ±16 px Exact-RF"
+        detail = f"{mode_label} · {direct_cells}/{total_cells} RF"
+    elif lr:
+        mode_label = f"Standard {cols}×{rows} + L↔R"
+        detail = f"{mode_label}"
+    else:
+        mode_label = f"Standard {cols}×{rows}"
+        detail = f"{mode_label}"
+
+    summary = f"{cols}×{rows} · {_fmt_px(cell_w)}×{_fmt_px(cell_h)} px/cell ({detail})"
+
+    return {
+        "cols": cols,
+        "rows": rows,
+        "xEdges": [round(v, 3) for v in x_edges],
+        "yEdges": [round(v, 3) for v in y_edges],
+        "cellWidthPx": round(cell_w, 3),
+        "cellHeightPx": round(cell_h, 3),
+        "directCells": direct_cells,
+        "totalCells": total_cells,
+        "interpolatedCells": interpolated_cells,
+        "dualCrop": dual,
+        "lrMerge": lr,
+        "modeLabel": mode_label,
+        "summary": summary,
+    }
 
 
 def parse_pacs_filename(filename: str) -> Optional[tuple[str, str, int]]:
@@ -394,6 +559,13 @@ def register_pacs_case(rid: str, res: Any) -> dict:
     transport = "lazy_http" if hooked else "inline_fallback"
     inline_fallback = None if transport == "lazy_http" else _build_inline_fallback(entry)
 
+    attention_grid = compute_attention_grid(
+        width,
+        height,
+        dual_crop=bool(getattr(res, "dual_crop", False)),
+        lr_merge=bool(getattr(res, "lr_merge", False)),
+    )
+
     return {
         "caseKey": case_key,
         "caseId": str(getattr(res, "case_id", rid)),
@@ -407,6 +579,7 @@ def register_pacs_case(rid: str, res: Any) -> dict:
         "segSlices": seg_slices,
         "hasSeg": has_seg,
         "hasAttention": has_attention,
+        "attentionGrid": attention_grid,
         "volMin": vol_min,
         "volMax": vol_max,
         "windowPresets": {name: list(pct) for name, pct in _WINDOW_PRESETS.items()},

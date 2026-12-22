@@ -784,6 +784,12 @@
             <span>Show attention overlay</span>
           </label>
 
+          <label class="check-row" style="margin-top:6px;">
+            <input type="checkbox" id="chk-attn-grid" />
+            <span>Show attention resolution grid</span>
+          </label>
+          <div class="caption-note mono" id="attn-grid-caption">8×8 · 40×40 px/cell (Standard 8×8)</div>
+
           <div class="ctrl-row">
             <div class="ctrl-label"><span>Layers</span></div>
             <div class="seg-control">
@@ -884,6 +890,7 @@
           <code>Wheel</code> / <code>←</code><code>→</code> Slice &nbsp;
           <code>Space</code> Cine &nbsp;
           <code>A</code> Attn &nbsp;
+          <code>M</code> Grid &nbsp;
           <code>S</code> Contour &nbsp;
           <code>G</code> View &nbsp;
           <code>T</code> Tumour &nbsp;
@@ -1017,6 +1024,7 @@
     viewMode: "side",      // "side" | "overlay" | "grid"
     lastSingleView: "side",
     showAttn: true,
+    showAttnGrid: false,
     attnMode: "mean",      // "mean" | "max" | "head"
     attnHead: 0,
     cmap: "turbo",         // "turbo" | "inferno" | "jet"
@@ -1083,6 +1091,8 @@
     cbarHi: document.getElementById("cbar-hi"),
     attnDisplayDetails: document.getElementById("attn-display-details"),
     chkAttn: document.getElementById("chk-attn"),
+    chkAttnGrid: document.getElementById("chk-attn-grid"),
+    attnGridCaption: document.getElementById("attn-grid-caption"),
     attnBadge: document.getElementById("attn-badge"),
     headPickerRow: document.getElementById("head-picker-row"),
     headSlider: document.getElementById("head-slider"),
@@ -1452,7 +1462,92 @@
     }
   };
 
-  const paintCanvasToFrame = (destCanvas, destFrame, offCanvas, imgData, w, h) => {
+  const getAttentionGridSpec = (w, h) => {
+    const spec = manifest && manifest.attentionGrid;
+    if (
+      spec &&
+      Array.isArray(spec.xEdges) &&
+      spec.xEdges.length >= 2 &&
+      Array.isArray(spec.yEdges) &&
+      spec.yEdges.length >= 2
+    ) {
+      return spec;
+    }
+    const cols = 8;
+    const rows = 8;
+    const xEdges = [];
+    const yEdges = [];
+    for (let i = 0; i <= cols; i++) xEdges.push((i * w) / cols);
+    for (let j = 0; j <= rows; j++) yEdges.push((j * h) / rows);
+    return {
+      cols,
+      rows,
+      xEdges,
+      yEdges,
+      interpolatedCells: [],
+      summary: `${cols}×${rows} · ${Math.round(w / cols)}×${Math.round(h / rows)} px/cell`,
+    };
+  };
+
+  const drawAttentionGrid = (ctx, rx, ry, scale, w, h) => {
+    const spec = getAttentionGridSpec(w, h);
+    const xEdges = spec.xEdges;
+    const yEdges = spec.yEdges;
+    const rw = w * scale;
+    const rh = h * scale;
+
+    ctx.save();
+    // Subtle diagonal marker inside off-diagonal interpolated cells (e.g. 8/100 in D1 without L<->R)
+    if (Array.isArray(spec.interpolatedCells) && spec.interpolatedCells.length > 0) {
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      for (let i = 0; i < spec.interpolatedCells.length; i++) {
+        const pair = spec.interpolatedCells[i];
+        const ci = pair[0];
+        const ri = pair[1];
+        if (ci < 0 || ci + 1 >= xEdges.length || ri < 0 || ri + 1 >= yEdges.length) continue;
+        const x0 = rx + xEdges[ci] * scale;
+        const x1 = rx + xEdges[ci + 1] * scale;
+        const y0 = ry + yEdges[ri] * scale;
+        const y1 = ry + yEdges[ri + 1] * scale;
+        ctx.moveTo(x0 + 2, y0 + 2);
+        ctx.lineTo(x1 - 2, y1 - 2);
+        ctx.moveTo(x1 - 2, y0 + 2);
+        ctx.lineTo(x0 + 2, y1 - 2);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Two-pass contrast-safe grid lines (dark halo + crisp light stroke) legible on both MRI and bright heatmap peaks
+    const traceLines = () => {
+      ctx.beginPath();
+      for (let i = 0; i < xEdges.length; i++) {
+        const x = Math.round(rx + xEdges[i] * scale) + 0.5;
+        ctx.moveTo(x, ry);
+        ctx.lineTo(x, ry + rh);
+      }
+      for (let j = 0; j < yEdges.length; j++) {
+        const y = Math.round(ry + yEdges[j] * scale) + 0.5;
+        ctx.moveTo(rx, y);
+        ctx.lineTo(rx + rw, y);
+      }
+      ctx.stroke();
+    };
+
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.45)";
+    ctx.lineWidth = 2;
+    traceLines();
+
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.48)";
+    ctx.lineWidth = 1;
+    traceLines();
+    ctx.restore();
+  };
+
+  const paintCanvasToFrame = (destCanvas, destFrame, offCanvas, imgData, w, h, drawGrid = false) => {
     const rect = destFrame.getBoundingClientRect();
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const dw = Math.max(w, Math.round(rect.width * dpr));
@@ -1475,6 +1570,10 @@
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(offCanvas, rx, ry, rw, rh);
+
+    if (drawGrid) {
+      drawAttentionGrid(ctx, rx, ry, scale, w, h);
+    }
 
     // Synced hover crosshair
     if (state.hoverX >= 0 && state.hoverY >= 0) {
@@ -1536,14 +1635,16 @@
 
     if (!mri) return;
 
+    const wantGrid = Boolean(state.showAttnGrid && manifest.hasAttention);
+
     if (showPlainFrame) {
       composeIntoImageData(mri, null, seg, w, h, false);
-      paintCanvasToFrame(el.canvasPlain, el.framePlain, offPlain, imgPlain, w, h);
+      paintCanvasToFrame(el.canvasPlain, el.framePlain, offPlain, imgPlain, w, h, wantGrid && !showOverlayFrame);
     }
 
     if (showOverlayFrame) {
       composeIntoImageData(mri, attn, seg, w, h, Boolean(state.showAttn && manifest.hasAttention));
-      paintCanvasToFrame(el.canvasOverlay, el.frameOverlay, offOverlay, imgOverlay, w, h);
+      paintCanvasToFrame(el.canvasOverlay, el.frameOverlay, offOverlay, imgOverlay, w, h, wantGrid);
     }
   };
 
@@ -1664,14 +1765,23 @@
     const modeLabel = state.attnMode === "head" ? `Head ${state.attnHead}` : state.attnMode === "max" ? "Max" : "Mean";
     const cmapLabel = state.cmap === "jet" ? "JET" : state.cmap === "inferno" ? "Inferno" : "Turbo";
 
+    const gridSpec = getAttentionGridSpec(manifest.width, manifest.height);
+    const gridTag = state.showAttnGrid && manifest.hasAttention
+      ? `Grid ${gridSpec.cols}×${gridSpec.rows}`
+      : "";
+
     el.sliceReadout.textContent = `${z + 1} / ${n}`;
     el.hudPlainTl.textContent = `${manifest.caseId} · Slice ${z + 1}/${n}`;
-    el.hudPlainTr.textContent = wlStr;
+    el.hudPlainTr.textContent = gridTag && !(state.showAttn && manifest.hasAttention) && state.viewMode === "side"
+      ? `${gridTag} · ${wlStr}`
+      : wlStr;
     el.hudOvTl.textContent = `${manifest.caseId} · Slice ${z + 1}/${n}`;
-    el.hudOvTr.textContent = state.showAttn && manifest.hasAttention
-      ? `${cmapLabel} · ${modeLabel} · ${wlStr}`
-      : `MRI Only · ${wlStr}`;
-    el.attnBadge.textContent = state.showAttn && manifest.hasAttention ? modeLabel : "Off";
+    const ovPrefix = state.showAttn && manifest.hasAttention
+      ? `${cmapLabel} · ${modeLabel}`
+      : "MRI Only";
+    el.hudOvTr.textContent = gridTag ? `${ovPrefix} · ${gridTag} · ${wlStr}` : `${ovPrefix} · ${wlStr}`;
+    const baseBadge = state.showAttn && manifest.hasAttention ? modeLabel : "Off";
+    el.attnBadge.textContent = gridTag ? `${baseBadge} · ${gridSpec.cols}×${gridSpec.rows}` : baseBadge;
 
     // Hover pixel readout
     let blHtml = "Hover for value";
@@ -1950,6 +2060,14 @@
     });
   });
 
+  if (el.chkAttnGrid) {
+    el.chkAttnGrid.addEventListener("change", () => {
+      state.showAttnGrid = el.chkAttnGrid.checked;
+      updateHudText();
+      requestRender();
+    });
+  }
+
   document.querySelectorAll("[data-mode]").forEach((btn) => {
     btn.addEventListener("click", () => setAttentionMode(btn.dataset.mode));
   });
@@ -2050,6 +2168,14 @@
           el.chkAttn.dispatchEvent(new Event("change"));
         }
         break;
+      case "m":
+      case "M":
+      case "#":
+        if (manifest.hasAttention && el.chkAttnGrid) {
+          el.chkAttnGrid.checked = !el.chkAttnGrid.checked;
+          el.chkAttnGrid.dispatchEvent(new Event("change"));
+        }
+        break;
       case "s":
       case "S":
         if (manifest.hasSeg && state.segSliceSet.size > 0) {
@@ -2103,6 +2229,24 @@
     el.chkAttn.checked = hasAttn;
     state.showAttn = hasAttn;
     el.jumpAttnBtn.disabled = !hasAttn;
+
+    if (el.chkAttnGrid) {
+      el.chkAttnGrid.disabled = !hasAttn;
+      if (!hasAttn) {
+        el.chkAttnGrid.checked = false;
+        state.showAttnGrid = false;
+      } else {
+        el.chkAttnGrid.checked = Boolean(state.showAttnGrid);
+      }
+    }
+    if (el.attnGridCaption) {
+      if (!hasAttn) {
+        el.attnGridCaption.textContent = "Attention map unavailable for this run.";
+      } else {
+        const gSpec = getAttentionGridSpec(nextManifest.width, nextManifest.height);
+        el.attnGridCaption.textContent = gSpec.summary || `${gSpec.cols}×${gSpec.rows} grid`;
+      }
+    }
 
     const hasSegSlices = Boolean(nextManifest.hasSeg && state.segSliceSet.size > 0);
     el.chkSeg.disabled = !hasSegSlices;

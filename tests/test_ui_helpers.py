@@ -434,7 +434,8 @@ class TestPacsViewerComponent:
             r'attnDisplayDetails\.addEventListener\(\s*"toggle"[\s\S]*?scheduleHeightSync\(\)',
             script_text,
         ) is not None
-        assert 'el.attnBadge.textContent = state.showAttn && manifest.hasAttention ? modeLabel : "Off";' in script_text
+        assert 'const baseBadge = state.showAttn && manifest.hasAttention ? modeLabel : "Off";' in script_text
+        assert "el.attnBadge.textContent = gridTag ? `${baseBadge} · ${gridSpec.cols}×${gridSpec.rows}` : baseBadge;" in script_text
 
     def test_legacy_viewer_wraps_attention_controls_in_collapsed_expander(self):
         src = inspect.getsource(app_streamlit._render_legacy_viewer)
@@ -1019,5 +1020,34 @@ class TestHeaderDesignAndResponsiveControls:
         theme_btns_after = [b for b in at.button if b.key == "theme_btn"]
         assert len(theme_btns_after) == 1
         assert theme_btns_after[0].label == "Dark"
+
+    def test_attention_resolution_grid_toggle_in_pacs_viewer_and_legacy_fallback(self):
+        html_src = (UI_DIR / "pacs_viewer" / "index.html").read_text(encoding="utf-8")
+        # Default-off checkbox sits inside Attention Display Option drawer
+        details_start = html_src.index('id="attn-display-details"')
+        details_end = html_src.index("</details>", details_start)
+        details_block = html_src[details_start:details_end]
+        assert 'id="chk-attn-grid"' in details_block
+        assert 'id="chk-attn-grid" checked' not in details_block
+        assert 'id="attn-grid-caption"' in details_block
+        assert "Show attention resolution grid" in details_block
+        assert "drawAttentionGrid" in html_src
+        assert "manifest.attentionGrid" in html_src
+
+        # Legacy viewer fallback exposes matching checkbox & compositing support
+        legacy_src = inspect.getsource(app_streamlit._render_legacy_viewer)
+        assert "Show attention resolution grid" in legacy_src
+
+        vol = np.linspace(0.0, 100.0, 320 * 320 * 2, dtype=np.float32).reshape(320, 320, 2)
+        attn = np.full((320, 320, 2), 0.5, dtype=np.float32)
+        res_orig = SimpleNamespace(volume=vol, segmentation=None, dual_crop=False, lr_merge=False)
+        res_d1 = SimpleNamespace(volume=vol, segmentation=None, dual_crop=True, lr_merge=False)
+        img_plain = app_streamlit._compose_slice(res_orig, attn, 0, (0.0, 100.0), (40, 255), 0.5, True, False, 1, show_grid=False)
+        img_grid_orig = app_streamlit._compose_slice(res_orig, attn, 0, (0.0, 100.0), (40, 255), 0.5, True, False, 1, show_grid=True)
+        img_grid_d1 = app_streamlit._compose_slice(res_d1, attn, 0, (0.0, 100.0), (40, 255), 0.5, True, False, 1, show_grid=True)
+        assert img_plain.shape == img_grid_orig.shape == img_grid_d1.shape == (320, 320, 3)
+        assert not np.array_equal(img_plain, img_grid_orig)
+        assert not np.array_equal(img_grid_orig, img_grid_d1)
+
 
 
