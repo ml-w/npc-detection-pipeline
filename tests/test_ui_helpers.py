@@ -1255,6 +1255,16 @@ class TestDocsPage:
         assert "How the NPC Detection Pipeline works" in all_md
         assert all_md.count('<svg class="npc-doc-svg"') == 5
 
+    def test_post_inference_preserves_outcomes_after_uploader_unmount(self):
+        """Regression: running inference unmounts st.file_uploader for one rerun;
+        outcomes must remain preserved on Streamlit >=1.50 when returning."""
+        src = inspect.getsource(app_streamlit.main)
+        idx_set = src.index('st.session_state["outcomes"] = new_outcomes')
+        idx_rerun = src.index("st.rerun()", idx_set)
+        post_block = src[idx_set:idx_rerun]
+        assert 'st.session_state["_docs_preserved_outcomes"] = True' in post_block
+
+
 
 
 

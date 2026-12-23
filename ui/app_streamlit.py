@@ -2826,6 +2826,10 @@ def main() -> None:
             )
             st.session_state["outcomes"] = new_outcomes
             st.session_state["run_id"] = uuid.uuid4().hex
+            # Running inference unmounts st.file_uploader/st.text_input for one rerun,
+            # causing Streamlit >=1.50 to clear their widget values on return; preserve
+            # outcomes until the user uploads/enters a new case or clears caches.
+            st.session_state["_docs_preserved_outcomes"] = True
             st.session_state.pop("error", None)
         except (InputError, ModelUnavailableError) as exc:
             st.session_state.pop("outcomes", None)

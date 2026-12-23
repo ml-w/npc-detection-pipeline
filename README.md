@@ -174,24 +174,36 @@ In the `SelfAttention` folder, you will find the resampled input ROI with a suff
 
 ### Interactive Screening UI & PACS Heatmap Viewer
 
-Three interactive front-ends cover clinical screening, quick scoring, and offline NIfTI inspection (see [`ui/README_UI.md`](ui/README_UI.md) for full UI documentation):
+Three interactive front-ends cover clinical screening, quick scoring, and offline NIfTI inspection (see [`ui/README_UI.md`](ui/README_UI.md) for the complete UI guide):
 
-* **Clinical Screening & PACS Viewer (`ui/app_streamlit.py`)**: Dark-first PACS theme (`ui/.streamlit/config.toml`) with Light/Dark toggle, inline normalisation controls, batch KPI strip + clickable summary table + CSV export, client-memory lazy slice viewer (`ui/pacs_viewer/` + `ui/pacs_series_server.py`) supporting smooth mouse-wheel slice scrubbing and window/level (W/L) adjustment alongside self-attention overlays and tumour outlines, and on-demand clinical PDF report generation (`utils/report_gen.py`).
-  ```bash
-  cd ui
-  streamlit run app_streamlit.py             # http://localhost:8501
-  ```
-* **Quick-Score UI (`ui/app_gradio.py`)**: Lightweight Gradio upload-and-score interface reporting malignancy probability, decision, runtime, and warnings.
-  ```bash
-  cd ui
-  python app_gradio.py                       # http://127.0.0.1:7860
-  ```
-* **Offline Results Viewer (`discrimination_module/ui/results_viewer/`)**: Streamlit app for reviewing saved `discriminate` / `pipeline` outputs (`SelfAttention/` NIfTI heatmaps + prediction CSV) with opacity, threshold, per-head/averaged attention, and TP/TN/FP/FN filtering. See [`discrimination_module/ui/results_viewer/README.md`](discrimination_module/ui/results_viewer/README.md).
-  ```bash
-  cd discrimination_module/ui
-  uv sync          # first time only
-  uv run viewer-trans
-  ```
+```bash
+# 1. Clinical Screening & PACS Viewer (recommended)
+cd ui && streamlit run app_streamlit.py      # http://localhost:8501
+
+# 2. Lightweight Quick-Score UI (Gradio)
+cd ui && python app_gradio.py                # http://127.0.0.1:7860
+
+# 3. Offline Results Viewer (inspect saved discriminate/pipeline outputs)
+cd discrimination_module/ui && uv sync && uv run viewer-trans
+```
+
+#### Walkthrough (Example: Case 1227)
+
+1. **Upload or pull a study**: Choose **Files** (NIfTI `.nii`/`.nii.gz`, DICOM series, or `.zip`), **Folder**, or **PACS** (Orthanc / DIMSE / DICOMweb with automatic DIXON Water extraction and axial T2w-fs tag ranking). Expand **Advanced** to toggle tumour localisation, **Enhanced attention — D1 (`±16 px` Exact-RF)**, or **L↔R mirror merge (symmetric TTA)**.
+
+   ![NPC Detection Pipeline web UI landing and case upload](img/ui-landing.png)
+
+2. **Review malignancy score & interactive PACS heatmap (Case 1227)**: Once inference completes, the result banner reports malignancy probability against the 50% threshold (with a 40–60% borderline band), lesion volume, runtime, and one-click exports (**Segmentation NIfTI** and **2-page Clinical PDF Report**). Below it, the client-memory **PACS Self-Attention Viewer** renders axial MRI slices and self-attention overlays side-by-side (or overlaid / all-slices grid) at 60 FPS with mouse-wheel slice scrubbing, 16-bit Window/Level drag controls, peak-tumour / peak-attention jump buttons, and cine playback.
+
+   ![Case 1227 screening result and side-by-side PACS self-attention viewer](img/ui-case-1227-viewer.png)
+
+3. **Inspect attention layers, colormaps & resolution grid**: Expand **Attention Display Option** (or press `M`) to switch between **Mean / Max / per-layer Head**, change perceptual colormaps (**Turbo / Inferno / JET**), adjust threshold and opacity, or overlay the **self-attention resolution grid** reflecting the active inference mode (`8×8` standard vs `10×10` `D1 ±16 px` Exact-RF).
+
+   ![Case 1227 self-attention viewer with Attention Display Option and 10x10 resolution grid](img/ui-case-1227-grid.png)
+
+4. **Built-in illustrated documentation (`Docs`)**: Click **Docs** in the header (or open `?page=docs`) at any time to browse the offline visual guide explaining preprocessing, localisation, Transformer decision derivation, self-attention construction, and L↔R mirror merge—without losing loaded case results.
+
+   ![Built-in illustrated Docs page showing end-to-end pipeline overview](img/ui-docs-overview.png)
 
 ---
 
@@ -412,12 +424,16 @@ npc_detection_pipeline/
 │   └── workflows/
 │       └── ci.yml                            # GitHub Actions CI (lint, test, package-smoke)
 ├── pacs/                                     # PACS connectivity, PHI redaction & DICOM export
+│   ├── dixon.py                              # Multi-contrast DIXON Water extraction
+│   ├── series_ranking.py                     # DICOM tag-based axial T2w-fs series scoring
 │   └── dicom_export.py                       # Encapsulated PDF, SC heatmap & DICOM-SEG builders
 ├── ui/                                       # Web UIs & PACS viewer
 │   ├── app_streamlit.py                      # Clinical Streamlit screening & PACS viewer
+│   ├── docs_page.py                          # Built-in offline illustrated Docs ("How it works") page
 │   ├── app_gradio.py                         # Quick-score Gradio interface
 │   ├── pacs_series_server.py                 # Client-memory PACS series slice server
 │   ├── pacs_viewer/                          # Custom interactive PACS heatmap viewer component
+│   ├── assets/docs/                          # De-identified offline documentation figures
 │   ├── README_UI.md                          # Detailed UI documentation
 │   └── .streamlit/config.toml                # Dark-first PACS theme
 ├── utils/
